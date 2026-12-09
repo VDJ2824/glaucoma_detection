@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 from glaucoma.models.registry import CORE_APPLICATIONS
+from glaucoma.models.baselines import BASELINE_APPLICATIONS
 
 
 def write_json(path, value):
@@ -14,13 +15,19 @@ def write_json(path, value):
 
 def stage_paths(cfg, stage):
     name = cfg['model']['selected']
-    if name not in CORE_APPLICATIONS or stage not in ('stage1', 'stage2'):
-        raise ValueError('Core model and stage1/stage2 required')
-    checkpoint = Path(cfg['checkpoints']['core']) / name / stage
-    artifact_root = Path(cfg.get('artifacts', {}).get('root', Path(cfg['checkpoints']['core']).parents[1]))
-    artifacts = cfg.get('artifacts', {})
-    histories = Path(artifacts.get('histories', artifact_root / 'histories')) / name / stage
-    metrics = Path(artifacts.get('metrics', artifact_root / 'metrics')) / name
+    if name not in (*CORE_APPLICATIONS, *BASELINE_APPLICATIONS) or stage not in ('stage1', 'stage2'):
+        raise ValueError('Known core/baseline model and stage1/stage2 required')
+    if name in BASELINE_APPLICATIONS:
+        base = Path(cfg['checkpoints']['baselines']) / name
+        checkpoint = base / 'checkpoints' / stage
+        histories = base / 'histories' / stage
+        metrics = base / 'metrics'
+    else:
+        checkpoint = Path(cfg['checkpoints']['core']) / name / stage
+        artifact_root = Path(cfg.get('artifacts', {}).get('root', Path(cfg['checkpoints']['core']).parents[1]))
+        artifacts = cfg.get('artifacts', {})
+        histories = Path(artifacts.get('histories', artifact_root / 'histories')) / name / stage
+        metrics = Path(artifacts.get('metrics', artifact_root / 'metrics')) / name
     paths = {'directory': checkpoint, 'best': checkpoint / 'best.keras', 'last': checkpoint / 'last.keras',
              'state': checkpoint / 'state.json', 'contract': checkpoint / 'contract.json',
              'history': histories / 'history.json', 'csv': histories / 'epochs.csv',

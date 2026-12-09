@@ -8,9 +8,10 @@ from glaucoma.data.adapters import COLUMNS
 from glaucoma.data.loading import iter_batches
 
 
-def load_training_metadata(path, cfg):
+def load_training_metadata(path, cfg, flat_image_root=None):
     """Read saved assignments, keep train/validation only; never discover or split.
 
+    Optional flat_image_root maps physical paths only in memory, never in the CSV.
     Test CSV rows are discarded before label/path checks. No test image is opened
     or stat'ed, and no train/validation decoding occurs until iteration.
     """
@@ -26,10 +27,10 @@ def load_training_metadata(path, cfg):
         raise ValueError('Training/validation labels must be binary glaucoma annotations')
     if frame.image_id.str.strip().eq('').any() or frame.image_id.duplicated().any():
         raise ValueError('Image IDs must be present and unique across train/validation')
-    root = Path(cfg['datasets'][cfg['datasets']['selected']]['root']).resolve()
+    root = Path(flat_image_root or cfg['datasets'][cfg['datasets']['selected']]['root']).resolve()
     paths = []
     for value in frame.image_path:
-        path = Path(value).resolve()
+        path = (root/Path(value).name).resolve() if flat_image_root else Path(value).resolve()
         if not value.strip() or not path.is_relative_to(root) or not path.is_file():
             raise ValueError('Invalid train/validation image path; originals are not relocated automatically')
         paths.append(str(path))
@@ -48,7 +49,7 @@ def load_training_metadata(path, cfg):
     return frame
 
 
-def make_dataset(metadata, cfg, split, start_epoch=0):
+def make_dataset(metadata, cfg, split, start_epoch=0, *, label_format='binary'):
     """Finite dataset with final partial batch; no second normalization or caching.
 
     Training gets a new seeded augmentation stream per iterator/epoch. Validation
@@ -56,6 +57,8 @@ def make_dataset(metadata, cfg, split, start_epoch=0):
     may create extra iterators; exact augmentation replay after interruption is
     not promised, while partitions and per-iterator seeds remain reproducible.
     """
+    if label_format not in ('binary','sparse'):
+        raise ValueError('Use binary or sparse label format')
     if split not in ('train', 'validation'):
         raise ValueError('Training datasets may not access the test partition')
     import tensorflow as tf
@@ -72,10 +75,11 @@ def make_dataset(metadata, cfg, split, start_epoch=0):
         if split == 'train':
             epoch += 1
         for images, labels in iter_batches(frame, cfg, split, epoch=current):
-            yield images.astype(np.float32, copy=False), labels.astype(np.float32).reshape(-1, 1)
+            targets = labels.astype(np.int32).reshape(-1) if label_format == 'sparse' else labels.astype(np.float32).reshape(-1, 1)
+            yield images.astype(np.float32, copy=False), targets
     shape = tuple(cfg['model']['input_shape'])
     dataset = tf.data.Dataset.from_generator(generator, output_signature=(
-        tf.TensorSpec((None, *shape), tf.float32), tf.TensorSpec((None, 1), tf.float32)))
+        tf.TensorSpec((None, *shape), tf.float32), tf.TensorSpec((None,),tf.int32) if label_format == 'sparse' else tf.TensorSpec((None,1),tf.float32)))
     steps = math.ceil(len(frame) / cfg['training']['batch_size'])
     dataset = dataset.apply(tf.data.experimental.assert_cardinality(steps))
     options = tf.data.Options()

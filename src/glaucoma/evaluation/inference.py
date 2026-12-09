@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from glaucoma.data.preprocessing import preprocess_image
-from glaucoma.ensemble.predictions import MEMBERS, KEYS, align_predictions, binary_labels, probabilities
+from glaucoma.ensemble.predictions import MEMBERS, KEYS, align_predictions, binary_labels
 from glaucoma.utils.reproducibility import set_random_seed
 from .checkpoints import read_manifest, load_verified_model
 
@@ -41,9 +41,12 @@ def manifest_partition(path, cfg, split, flat_image_root=None):
     return subset.sort_values(KEYS, kind='stable').reset_index(drop=True)
 
 
-def predict_model(model, frame, cfg, name, split):
-    if name not in MEMBERS or not frame['split'].eq(split).all() or split not in ('validation', 'test'):
-        raise ValueError('Invalid core model/partition')
+def predict_model(model, frame, cfg, name, split, *, allow_baseline=False):
+    from glaucoma.models.baselines import BASELINE_APPLICATIONS
+    from glaucoma.training.classification import glaucoma_scores
+    baseline = allow_baseline and name in BASELINE_APPLICATIONS
+    if (name not in MEMBERS and not baseline) or not frame['split'].eq(split).all() or split not in ('validation', 'test'):
+        raise ValueError('Invalid model/partition; standalone VGG requires allow_baseline=True')
     local = copy.deepcopy(cfg)
     local['model']['selected'] = name
     batch_size = local['training']['batch_size']
@@ -55,9 +58,10 @@ def predict_model(model, frame, cfg, name, split):
         x = np.stack([preprocess_image(value, local, split=split) for value in rows['_physical_path']])
         y = model(x, training=False)
         scores = y.numpy() if hasattr(y, 'numpy') else np.asarray(y)
-        if scores.shape != (len(rows),1):
-            raise ValueError('Model output shape differs from expected N x 1')
-        output.extend(probabilities(scores[:,0]).tolist())
+        units = 2 if baseline else 1
+        if scores.shape != (len(rows),units):
+            raise ValueError(f'Model output shape differs from expected N x {units}')
+        output.extend(glaucoma_scores(scores, units=units).tolist())
     result = frame[KEYS+['split','label']].copy()
     result['score'] = output
     return result

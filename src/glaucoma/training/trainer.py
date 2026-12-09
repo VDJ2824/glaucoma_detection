@@ -1,4 +1,4 @@
-"""Opt-in core-only two-stage training of a frozen metadata manifest."""
+"""Opt-in two-stage training; core defaults and explicitly isolated VGG baselines."""
 import copy
 import hashlib
 import json
@@ -6,13 +6,14 @@ import platform
 from pathlib import Path
 from glaucoma.models.factory import get_backbone
 from glaucoma.models.registry import CORE_APPLICATIONS
+from glaucoma.models.baselines import BASELINE_APPLICATIONS, BASELINE_HEAD
 from glaucoma.utils.reproducibility import set_random_seed
 from .artifacts import stage_paths, write_json
 from .callbacks import DEFAULT_REDUCE_LR, make_callbacks
 from .data import load_training_metadata, make_dataset
 
 
-def configure_stage(model, stage, last_n_layers=20):
+def configure_stage(model, stage, last_n_layers=20, *, classifier='binary'):
     """Change trainability then compile a fresh Adam optimizer for each new stage."""
     import tensorflow as tf
     if stage not in ('stage1', 'stage2') or last_n_layers != 20:
@@ -22,12 +23,23 @@ def configure_stage(model, stage, last_n_layers=20):
     if stage == 'stage2':
         for index, layer in enumerate(backbone.layers):
             layer.trainable = index >= len(backbone.layers) - last_n_layers and not isinstance(layer, tf.keras.layers.BatchNormalization)
-    compile_model(model, 0.001 if stage == 'stage1' else 0.0001)
+    compile_model(model, 0.001 if stage == 'stage1' else 0.0001, classifier=classifier)
     return model
 
 
-def compile_model(model, learning_rate):
+def compile_model(model, learning_rate, *, classifier='binary'):
     import tensorflow as tf
+    if classifier == 'softmax':
+        from .softmax_metrics import ClassOnePrecision, ClassOneRecall, ClassOneAUC
+        if model.output_shape != (None,2):
+            raise ValueError('Sparse softmax training requires two outputs')
+        model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
+                      loss=tf.keras.losses.SparseCategoricalCrossentropy(), metrics=[
+                          tf.keras.metrics.SparseCategoricalAccuracy(name='accuracy'),
+                          ClassOnePrecision(name='precision'), ClassOneRecall(name='recall'), ClassOneAUC(name='auc')])
+        return
+    if classifier != 'binary' or model.output_shape != (None,1):
+        raise ValueError('Binary training requires one sigmoid output')
     model.compile(optimizer=tf.keras.optimizers.Adam(learning_rate=learning_rate),
                   loss=tf.keras.losses.BinaryCrossentropy(), metrics=[
                       tf.keras.metrics.BinaryAccuracy(name='accuracy'),
@@ -36,11 +48,11 @@ def compile_model(model, learning_rate):
                       tf.keras.metrics.AUC(name='auc')])
 
 
-def _validate_settings(cfg):
-    if cfg['model']['selected'] not in CORE_APPLICATIONS:
-        raise ValueError('Core training excludes VGG baselines')
-    if cfg['model']['head'] != {'pooling': 'global_average', 'dropout': 0.2, 'units': 1, 'activation': 'sigmoid'}:
-        raise ValueError('Phase 3 requires GAP, Dropout(0.2) and one sigmoid output')
+def _validate_settings(cfg, baseline=False):
+    if cfg['model']['selected'] not in (BASELINE_APPLICATIONS if baseline else CORE_APPLICATIONS):
+        raise ValueError('Select VGG for baseline mode; core training excludes VGG baselines')
+    if cfg['model']['head'] != (BASELINE_HEAD if baseline else {'pooling': 'global_average', 'dropout': 0.2, 'units': 1, 'activation': 'sigmoid'}):
+        raise ValueError('Baseline requires the synopsis two-class head' if baseline else 'Phase 3 requires GAP, Dropout(0.2) and one sigmoid output')
     if cfg['model']['input_shape'] != [224, 224, 3]:
         raise ValueError('Expected input shape [224,224,3]')
     for stage, maximum, rate in [('stage1', 10, .001), ('stage2', 20, .0001)]:
@@ -68,14 +80,16 @@ def _contract(cfg, metadata):
     manifest = hashlib.sha256(metadata.to_csv(index=False).encode()).hexdigest()
     contract = {key: cfg[key] for key in ('model', 'training', 'preprocessing', 'augmentation', 'seed')}
     contract['training_validation_manifest_sha256'] = manifest
+    if 'baseline' in cfg:
+        contract['baseline'] = cfg['baseline']
     digest = hashlib.sha256(json.dumps(contract, sort_keys=True).encode()).hexdigest()
     return contract, digest
 
 
-def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata_path=None, verbose=1):
+def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata_path=None, verbose=1, baseline=False):
     """Train only with enabled=True. Never build models, resplit or use test pixels.
 
-    Stage 1 requires an explicitly constructed core model; Stage 2 ALWAYS starts
+    Stage 1 requires an explicitly constructed matching model; Stage 2 ALWAYS starts
     from the saved best Stage 1 checkpoint. Resume restores last.keras at a fully
     committed epoch boundary, including optimizer/callback states. An existing
     run cannot be overwritten without choosing a new artifact/run directory.
@@ -84,12 +98,15 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
         raise PermissionError('Training is disabled; explicitly pass enabled=True')
     cfg = copy.deepcopy(cfg)
     cfg['training']['reduce_lr'] = {**DEFAULT_REDUCE_LR, **cfg['training'].get('reduce_lr', {})}
-    _validate_settings(cfg)
+    _validate_settings(cfg, baseline=baseline)
     paths = stage_paths(cfg, stage)
-    metadata = load_training_metadata(metadata_path or cfg['metadata']['output'], cfg)
+    metadata = load_training_metadata(metadata_path or cfg['metadata']['output'], cfg,
+                                      flat_image_root=cfg.get('baseline',{}).get('flat_image_root') if baseline else None)
     contract, digest = _contract(cfg, metadata)
     set_random_seed(cfg['seed'])
     import tensorflow as tf
+    if baseline:
+        from . import softmax_metrics  # register metrics before any full-checkpoint recovery
     state = None
     initial_epoch = 0
     if resume:
@@ -117,11 +134,13 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
             model = tf.keras.models.load_model(previous['best'], compile=False)
         elif model is None:
             raise ValueError('Construct a core model explicitly before starting Stage 1')
-        if model.input_shape != (None, 224, 224, 3) or model.output_shape != (None, 1):
+        if model.input_shape != (None, 224, 224, 3) or model.output_shape != (None, 2 if baseline else 1):
             raise ValueError('Model tensor shapes do not match the Phase 3 contract')
         if model.name != cfg['model']['selected']:
             raise ValueError('Model name does not match selected preprocessing architecture')
-        configure_stage(model, stage)
+        configure_stage(model, stage, classifier='softmax' if baseline else 'binary')
+    if baseline:
+        write_json(paths['directory']/'trainability.json', layer_trainability(model))
     if initial_epoch >= cfg['training'][stage]['epochs']:
         # An interruption after the final epoch but before finalization is recoverable.
         if not state:
@@ -130,8 +149,8 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
     write_json(paths['contract'], {**contract, 'runtime': {
         'tensorflow': tf.__version__, 'keras': tf.keras.__version__, 'python': platform.python_version()}})
     if initial_epoch < cfg['training'][stage]['epochs'] and not (state and state.get('stopped_early')):
-        model.fit(make_dataset(metadata, cfg, 'train', start_epoch=initial_epoch),
-                  validation_data=make_dataset(metadata, cfg, 'validation'),
+        model.fit(make_dataset(metadata, cfg, 'train', start_epoch=initial_epoch, label_format='sparse' if baseline else 'binary'),
+                  validation_data=make_dataset(metadata, cfg, 'validation', label_format='sparse' if baseline else 'binary'),
                   epochs=cfg['training'][stage]['epochs'], initial_epoch=initial_epoch,
                   callbacks=make_callbacks(cfg, paths, digest, state), shuffle=False, verbose=verbose)
     if not paths['best'].is_file() or not paths['state'].is_file():
@@ -174,6 +193,8 @@ def select_best_checkpoint(cfg, save_selection=False):
 def recover_best_model(cfg, stage=None):
     """Load a full best .keras model including optimizer; does not start training."""
     import tensorflow as tf
+    if cfg['model']['selected'] in BASELINE_APPLICATIONS:
+        from . import softmax_metrics
     path = stage_paths(cfg, stage)['best'] if stage else Path(select_best_checkpoint(cfg)['checkpoint'])
     if not path.is_file():
         raise FileNotFoundError(f'Best checkpoint is missing: {path}')
@@ -203,3 +224,15 @@ def plot_training_history(cfg):
         ax.legend()
     fig.tight_layout()
     return fig
+
+
+def layer_trainability(model):
+    """Record the literal last-20 window, including layers without parameters."""
+    import numpy as np
+    backbone = get_backbone(model)
+    return {'backbone':backbone.name, 'layer_count':len(backbone.layers),
+            'last_20_start_index':max(0,len(backbone.layers)-20),
+            'layers':[{'index':i,'name':layer.name,'type':type(layer).__name__,
+                       'trainable':layer.trainable,
+                       'trainable_parameters':int(sum(np.prod(w.shape) for w in layer.trainable_weights))}
+                      for i,layer in enumerate(backbone.layers)]}

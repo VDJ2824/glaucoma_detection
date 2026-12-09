@@ -15,7 +15,7 @@ This is experimental research, not a medical device or a clinical diagnosis. Mod
 | Core system | ResNet50, MobileNetV2, EfficientNetB0 | Independent training; weighted predictions; individual and ensemble Grad-CAM; TF.js export; browser inference; analytical reports |
 | Optional baselines | VGG16, VGG19 | Learning, experimentation and comparative evaluation; optional research Grad-CAM only |
 
-VGG training is optional and never a prerequisite for the main project. Its entry point, configuration role, experiments and artifact paths are separate. Shared builders and training utilities will avoid duplication, but application registries and export validation must admit only the three core models.
+VGG training is optional and never a prerequisite for the main project. Its entry point, configuration role, experiments and artifact paths are separate. The standalone VGG path reuses shared training utilities; application registries and export validation admit only the three core models.
 
 ## Directory structure
 
@@ -238,3 +238,9 @@ The dataset foundation includes tested patient grouping and preprocessing. Core 
 Required future checks include dataset leakage, calibration, sensitivity/specificity and class imbalance, cross-dataset generalization, quality thresholds, browser memory/latency, tensor disposal, payload privacy/consent, and local PDF behavior. Python Grad-CAM target layers and fusion have synthetic architecture-specific tests; real retinal interpretation, TF.js gradient support and browser parity still require validation; ordinary model conversion alone does not guarantee usable browser Grad-CAM.
 
 Reported validation measurements do not establish clinical validity or deployment readiness. See [research workflow](docs/research-workflow.md) and [architecture](docs/architecture.md).
+
+## Standalone VGG presentation baseline
+
+The optional [VGG16/VGG19 notebook](experiments/baselines/01_vgg_baseline.ipynb) now reuses the shared trainer with a separate GAP → Dense(128, ReLU) → Dropout(0.5) → Dense(2, softmax) head and sparse integer targets. VGG16 is selected first; change `BASELINE_MODEL` to `"vgg19"` for a later independent run. The workflow checks the exact original 493/106/106 ACRIMA manifest and reuses RGB letterboxing, training-only augmentation and one application of VGG preprocessing. VGG16's last-up-to-20 window covers its entire 19-layer backbone; exact layer records are saved per stage.
+
+Training, ImageNet loading and held-out test inference all require explicit opt-in; default execution does none. Baseline artifacts go under `<OUTPUT_ROOT>/baselines/vgg16/`, with no changes to core ensembles, weights or existing result archives. [Kaggle flag/cell instructions](experiments/baselines/README.md) and the [pending VGG16/ResNet50 comparison](experiments/baselines/vgg16_comparison.md) distinguish measured ResNet50 references from pending VGG results. No actual VGG ACRIMA performance is claimed.

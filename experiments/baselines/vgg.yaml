@@ -1,0 +1,15 @@
+# Standalone synopsis §4.2 / §6.2 baselines; never core ensemble members.
+model: vgg16 # change to vgg19 for the separate later experiment
+weights: imagenet
+input_shape: [224, 224, 3]
+head: {pooling: global_average, hidden_units: 128, hidden_activation: relu, dropout: 0.5, units: 2, activation: softmax}
+class_mapping: {0: non_glaucoma, 1: glaucoma}
+loss: sparse_categorical_crossentropy
+label_format: sparse_integer
+threshold: 0.5
+threshold_rule: score_greater_than_or_equal
+split_counts: {train: 493, validation: 106, test: 106}
+reference_frozen: docs/experiments/phase4_kaggle_2026-11-27/frozen_ensemble.json
+resnet50_test_metrics: docs/experiments/phase4_kaggle_2026-11-27/test/metrics.json
+stage1: {epochs: 10, learning_rate: 0.001}
+stage2: {epochs: 20, learning_rate: 0.0001, unfreeze_last_n_layers: 20}
