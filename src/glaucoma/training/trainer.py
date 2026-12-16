@@ -77,6 +77,8 @@ def _validate_settings(cfg, baseline=False):
 
 def _contract(cfg, metadata):
     # Record the frozen training/validation rows, never read test images.
+    from glaucoma.utils.run_context import canonical_training_metadata
+    metadata = canonical_training_metadata(cfg, metadata)
     manifest = hashlib.sha256(metadata.to_csv(index=False).encode()).hexdigest()
     contract = {key: cfg[key] for key in ('model', 'training', 'preprocessing', 'augmentation', 'seed')}
     contract['training_validation_manifest_sha256'] = manifest
@@ -100,6 +102,12 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
     cfg['training']['reduce_lr'] = {**DEFAULT_REDUCE_LR, **cfg['training'].get('reduce_lr', {})}
     _validate_settings(cfg, baseline=baseline)
     paths = stage_paths(cfg, stage)
+    from .recovery import inspect_stage, committed, publish, finalize
+    status = inspect_stage(cfg,stage)
+    if resume and status['status'] == 'incomplete/corrupt':
+        raise ValueError(status['reason'] + '; ' + status['action'])
+    if resume and committed(paths):
+        publish(paths,committed(paths))
     metadata = load_training_metadata(metadata_path or cfg['metadata']['output'], cfg,
                                       flat_image_root=cfg.get('baseline',{}).get('flat_image_root') if baseline else None)
     contract, digest = _contract(cfg, metadata)
@@ -126,6 +134,11 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
             raise FileExistsError('Stage artifacts exist; resume explicitly or use a new run directory')
         if stage == 'stage2':
             previous = stage_paths(cfg, 'stage1')
+            prior=inspect_stage(cfg,'stage1',repair=True)
+            if prior['status'] == 'new':
+                raise FileNotFoundError('Stage 1 best checkpoint/state is missing')
+            if prior['status'] != 'complete':
+                raise ValueError('Stage 1 is not verified complete: '+str(prior))
             if not previous['state'].is_file() or not previous['best'].is_file():
                 raise FileNotFoundError('Stage 2 requires a saved best Stage 1 checkpoint and state')
             previous_state = json.loads(previous['state'].read_text())
@@ -146,18 +159,24 @@ def train_stage(cfg, stage, *, model=None, enabled=False, resume=False, metadata
         if not state:
             raise ValueError('No epochs available')
     paths['directory'].mkdir(parents=True, exist_ok=True)
-    write_json(paths['contract'], {**contract, 'runtime': {
-        'tensorflow': tf.__version__, 'keras': tf.keras.__version__, 'python': platform.python_version()}})
+    runtime={'tensorflow':tf.__version__,'keras':tf.keras.__version__,'python':platform.python_version()}
+    if paths['contract'].exists():
+        existing=json.loads(paths['contract'].read_text())
+        existing_digest=hashlib.sha256(json.dumps({k:v for k,v in existing.items() if k!='runtime'},sort_keys=True).encode()).hexdigest()
+        if existing_digest!=digest:raise ValueError('Existing training contract mismatch; original provenance preserved')
+        if resume:write_json(paths['directory']/'resume-runtime.json',runtime)
+    else:
+        write_json(paths['contract'], {**contract,'runtime':runtime})
     if initial_epoch < cfg['training'][stage]['epochs'] and not (state and state.get('stopped_early')):
-        model.fit(make_dataset(metadata, cfg, 'train', start_epoch=initial_epoch, label_format='sparse' if baseline else 'binary'),
-                  validation_data=make_dataset(metadata, cfg, 'validation', label_format='sparse' if baseline else 'binary'),
-                  epochs=cfg['training'][stage]['epochs'], initial_epoch=initial_epoch,
-                  callbacks=make_callbacks(cfg, paths, digest, state), shuffle=False, verbose=verbose)
+        from .recovery import training_lock
+        with training_lock(paths):
+            model.fit(make_dataset(metadata, cfg, 'train', start_epoch=initial_epoch, label_format='sparse' if baseline else 'binary'),
+                      validation_data=make_dataset(metadata, cfg, 'validation', label_format='sparse' if baseline else 'binary'),
+                      epochs=cfg['training'][stage]['epochs'], initial_epoch=initial_epoch,
+                      callbacks=make_callbacks(cfg, paths, digest, state), shuffle=False, verbose=verbose)
     if not paths['best'].is_file() or not paths['state'].is_file():
         raise RuntimeError('No valid best checkpoint saved; inspect validation metrics')
-    state = json.loads(paths['state'].read_text())
-    state['complete'] = True
-    write_json(paths['state'], state)
+    state = finalize(paths)
     best_index = state['best_epoch'] - 1
     result = {'model_name': cfg['model']['selected'], 'stage': stage,
               'best_checkpoint': str(paths['best']), 'last_checkpoint': str(paths['last']),

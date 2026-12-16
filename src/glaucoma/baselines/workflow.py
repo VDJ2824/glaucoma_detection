@@ -41,6 +41,16 @@ def prepare_config(session_cfg, manifest_path, output_root, model_name='vgg16', 
     if model_name not in BASELINE_APPLICATIONS:
         raise ValueError('Standalone baseline model must be vgg16 or vgg19')
     _, frozen = validate_frozen_manifest(manifest_path)
+    if session_cfg.get('_runtime'):
+        from glaucoma.utils.run_context import bind_session
+        from glaucoma.utils.notebook_runtime import load_session
+        run_root=Path(session_cfg['_runtime']['run_root'])
+        prior=run_root/f'environment/baseline-{model_name}.json'
+        if prior.is_file():
+            restored=bind_session(load_session(prior),run_root,session_cfg['_runtime']['image_root'],manifest_path)
+            if restored['model']['selected']!=model_name or restored['preprocessing']!=session_cfg['preprocessing']:
+                raise ValueError('Baseline context/preprocessing conflict')
+            return restored
     cfg = copy.deepcopy(session_cfg)
     if (cfg['datasets']['selected'] != 'acrima' or cfg['model']['input_shape'] != [224,224,3]
         or cfg['preprocessing'] != frozen['inference_contract']['preprocessing']
@@ -69,6 +79,11 @@ def prepare_config(session_cfg, manifest_path, output_root, model_name='vgg16', 
     core_root = Path(cfg['checkpoints']['core']).resolve()
     if base.is_relative_to(core_root) or core_root.is_relative_to(base):
         raise ValueError('Baseline outputs must not overlap core checkpoints')
+    if cfg.get('_runtime'):
+        from glaucoma.utils.notebook_runtime import save_session
+        canonical=copy.deepcopy(cfg);canonical.pop('_runtime',None)
+        cfg['_runtime']['canonical_session']=canonical
+        save_session(cfg,Path(cfg['_runtime']['run_root'])/f'environment/baseline-{model_name}.json')
     return cfg
 
 
@@ -137,6 +152,8 @@ def evaluate_test(cfg, *, enabled=False):
     directory=stage_paths(cfg,'stage1')['metrics'].parent/'test'
     if directory.exists():
         raise FileExistsError('Test already started; do not retune or overwrite the evaluated baseline')
+    from glaucoma.utils.snapshots import reserve_test_attempt
+    reserve_test_attempt(cfg,'baseline/'+cfg['model']['selected']+'/'+selected['contract_hash'])
     directory.mkdir(parents=True)
     write_json(directory/'selected_before_test.json',selected)  # before reading test pixels/rows
     model=recover_best_model(cfg,selected['stage'])

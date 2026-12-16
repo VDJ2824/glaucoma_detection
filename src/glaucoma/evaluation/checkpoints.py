@@ -107,7 +107,8 @@ def verify_selected_checkpoints(cfg, manifest_path, expected_records=None, check
                         'training_manifest_sha256': manifest_digest, 'input_shape': [224,224,3],
                         'preprocessing': contract['preprocessing'], 'class_mapping': {'0':'non_glaucoma', '1':'glaucoma'},
                         'checkpoint_root': local['checkpoints']['core']}
-    return result
+    from glaucoma.utils.run_context import translate
+    return translate(result, cfg, reverse=True)
 
 
 def verify_model_identity(model, name):
@@ -128,6 +129,8 @@ def verify_model_identity(model, name):
 
 
 def load_verified_model(cfg, name, record):
+    from glaucoma.utils.run_context import translate
+    record = translate(record,cfg)
     if sha256_file(record['path']) != record['checkpoint_sha256']:
         raise ValueError('Checkpoint changed since verification')
     local = copy.deepcopy(cfg)

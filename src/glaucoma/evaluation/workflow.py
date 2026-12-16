@@ -21,6 +21,14 @@ def run_directory(cfg, name='default', output_root=None):
 
 
 def inference_contract(cfg, flat_image_root=None):
+    if cfg.get('_runtime'):
+        canonical = cfg['_runtime']['canonical_session']
+        # Only paths are canonicalized; current scientific settings remain checked.
+        import copy
+        local = copy.deepcopy(cfg); local.pop('_runtime')
+        local['datasets'] = canonical['datasets']
+        original_flat = cfg['_runtime'].get('original_flat_image_root')
+        return inference_contract(local, original_flat)
     return {'input_shape':cfg['model']['input_shape'],'preprocessing':cfg['preprocessing'],
             'dataset_name':cfg['datasets']['selected'],
             'dataset_root':str(Path(cfg['datasets'][cfg['datasets']['selected']]['root']).resolve()),
@@ -244,14 +252,16 @@ def run_final_test(cfg, manifest_path=None, *, enabled=False, name='default', ou
     if flat_image_root and directory.resolve().is_relative_to(Path(flat_image_root).resolve()):
         raise ValueError('Evaluation outputs must be outside physical image storage')
     frozen = load_frozen(directory)  # MUST precede even reading the test partition
-    if (directory/'test_started.json').exists():
-        raise FileExistsError('Final test already started for this frozen run; never retune using its results')
+    if any((directory/name).exists() for name in ('test_started.json','test_complete.json','test')):
+        raise FileExistsError('Final test evidence already exists for this frozen run; preserve it and never repeat evaluation by deleting markers')
     manifest_path = Path(manifest_path or cfg['metadata']['output'])
     if sha256_file(manifest_path) != frozen['manifest_sha256'] or inference_contract(cfg,flat_image_root) != frozen['inference_contract']:
         raise ValueError('Frozen manifest or inference configuration changed')
     checkpoints = verify_selected_checkpoints(cfg,manifest_path,expected_records,checkpoint_roots)
     if checkpoints != frozen['checkpoints']:
         raise ValueError('Selected checkpoint/contract provenance changed after freeze')
+    from glaucoma.utils.snapshots import reserve_test_attempt
+    reserve_test_attempt(cfg,'phase4/'+frozen['seal_sha256'])
     _write_once(directory/'test_started.json',{'frozen_seal':frozen['seal_sha256'],'status':'test_access_started'})
     # Only here may labels/paths/images of the test partition be consumed.
     aligned,predictions,graphs = predict_partition(cfg,manifest_path,'test',checkpoints,flat_image_root,expected_graphs=frozen['model_graph_sha256'])

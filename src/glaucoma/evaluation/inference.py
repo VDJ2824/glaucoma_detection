@@ -11,6 +11,8 @@ from .checkpoints import read_manifest, load_verified_model
 
 
 def manifest_partition(path, cfg, split, flat_image_root=None):
+    from glaucoma.utils.run_context import physical_root
+    flat_image_root = flat_image_root or physical_root(cfg)
     if split not in ('validation', 'test'):
         raise ValueError('Inference is restricted to validation/test')
     frame = read_manifest(path)

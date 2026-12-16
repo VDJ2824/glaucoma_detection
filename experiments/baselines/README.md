@@ -25,28 +25,22 @@ The window counts all backbone layers, including parameter-free input/pooling la
 
 This is substantially more of the VGG feature extractor than the same literal last-20 rule covers in ResNet50. It is the requested protocol, not a recommendation based on measured VGG performance.
 
-## Exact Kaggle cell order and flags
+## Shared Kaggle execution and recovery
 
-Use Kaggle GPU acceleration for actual training. Attach your private original manifest/session and image directory; keep CPU support for offline smoke checks. Set `REPO_ROOT`, `BUNDLE_ROOT`, `SESSION_FILE`, `MANIFEST_CSV`, `FLAT_IMAGE_ROOT` and a fresh writable `OUTPUT_ROOT` in Cell 1. Do not point outputs at core checkpoints or `docs/`. `BASELINE_MODEL="vgg16"` is the initial setting.
+The notebook now uses the common **A settings → B source → C activate/restore → D baseline work → E snapshot export** cells, identical to the numbered core notebooks. See [the complete recovery guide](../../docs/kaggle-recovery.md). This replaces the older nine-cell instructions.
 
-The notebook has nine numbered executable cells, separated by explanatory Markdown:
+In A set repository source (pinned online Git or attached offline source ZIP), ACRIMA_DIR, RUN_NAME, optional SNAPSHOT_MOUNT and RUN_SETUP=True. No SESSION_FILE, checkpoint tree or baseline output directory needs to be pasted. Default writable run root is `/kaggle/working/glaucoma_artifacts/runs/<RUN_NAME>`; baseline artifacts are `<run_root>/baselines/vgg16/` or `vgg19/`.
 
-1. **Flags and paths.** All flags are False initially. For first setup, set `RUN_PLATFORM_SETUP=True`; set `CLONE_REPOSITORY=True` only for an absent clone and `INSTALL_DEPENDENCIES=True` only if dependencies are needed. Existing requirement markers support Python 3.10–3.13 / TensorFlow 2.20 or 2.21. Kaggle Internet is needed for uncached dependency/ImageNet loading, not dataset downloading.
-2. **Setup/import path.** Run. After package installation, restart and disable installation/cloning before continuing. Colab optionally mounts Drive; local execution finds the repository from the current directory's ancestors.
-3. **Session/manifest/configuration.** Set `VERIFY_FROZEN_MANIFEST=True` in Cell 1 and rerun 1–3. This verifies the original CSV and prepares the isolated in-memory configuration without creating outputs.
-4. **Offline smoke.** Optionally set `RUN_OFFLINE_SMOKE=True` and run 1–4. This uses `weights=None`, checks actual VGG shape, sparse loss and layer windows, and discards the model. It cannot be passed into real Stage 1. Synthetic output is not ACRIMA performance.
-5. **Stage 1.** Set `ALLOW_IMAGENET_DOWNLOAD=True`, `RUN_STAGE1=True`, `RUN_STAGE2=False`, `RUN_TEST=False`; run Cells 1–5. Fresh Stage 1 explicitly constructs the ImageNet model. For an interrupted stage use `RESUME_STAGE1=True` instead; never overwrite existing artifacts.
-6. **Stage 2.** Disable `RUN_STAGE1`, set `RUN_STAGE2=True`, `RESUME_STAGE2=False`, `RUN_TEST=False`; rerun Cells 1–3 and run Cell 6. The wrapper restores best Stage 1. To recover interrupted Stage 2, use `RESUME_STAGE2=True`. Both training flags may also be enabled for an intentional sequential fresh run through Cells 1–6.
-7. **Checkpoint selection.** Disable both training flags, set `SHOW_SELECTION=True`; run Cells 1–3 then 7 after both stages finish. Review the saved validation-selected stage/epoch/loss/hash. No test pixels are accessed.
-8. **History plot.** Optionally set `SAVE_HISTORY_PLOT=True`; run Cells 1–3 then 8 to persist measured curves.
-9. **Separate test.** Only after selection review, keep `RUN_STAGE1=False`, `RUN_STAGE2=False`, set `RUN_TEST=True`; run Cells 1–3 then 9. It loads the selected checkpoint, records its hash/selection before test inference and uses class-1 score ≥0.5. A test attempt directory prevents accidental repeat evaluation/overwrite. Do not remove markers or retune based on test observations.
+Set BASELINE_MODEL="vgg16" initially. In D, VERIFY_FROZEN_MANIFEST=True prepares/validates the original 493/106/106 CSV and prints stage statuses. RUN_OFFLINE_SMOKE=True uses weights=None without fit or dataset pixels. For actual new Stage 1 set RUN_STAGE1=True and ALLOW_IMAGENET_DOWNLOAD=True. For Stage 2 set RUN_STAGE2=True; it automatically restores the verified best Stage 1. Interrupted stages resume their last committed epoch automatically. Completed stages reuse best checkpoints. Corrupt stages fail with instructions instead of overwriting evidence. The same settings are available through the baseline CLI; RESUME_STAGE flags are no longer needed for managed runs.
 
-Set `ALLOW_IMAGENET_DOWNLOAD=False`, `RUN_OFFLINE_SMOKE=False` and all other execution flags back to False and clear notebook outputs before committing. For VGG19 later, change `BASELINE_MODEL` to `"vgg19"`; its directory is independent. Use a fresh output root for any new repeat of the same model. Kaggle `/kaggle/working` is ephemeral: save a private notebook version with outputs, or export to private Drive before ending the runtime. On Colab, set `OUTPUT_ROOT` to mounted Drive.
+After both stages finish, disable training, enable SHOW_SELECTION and optional SAVE_HISTORY_PLOT. RUN_TEST is a separate opt-in with training disabled. Restored history additionally requires explicit test audit/resolution as described in the recovery guide; an older ZIP never silently grants another test attempt. Original model/head, preprocessing, sparse loss, class-1 score and training defaults above are unchanged.
+
+Before stopping, set EXPORT_SNAPSHOT=True and a new SNAPSHOT_VERSION in A, then run E at a recovery point. Save the resulting private versioned ZIP independently and verify its hash before relying on it. In a fresh kernel or another notebook, attach it, set SNAPSHOT_MOUNT to that exact ZIP, and run A→B→C before D. Baseline session/contracts, checkpoints, histories, selections and test markers are preserved alongside the core run, in separate paths. Save & Run All begins separately and must restore a mounted snapshot before work. No automatic publication or shutdown upload occurs. Colab/local remain supported with explicit ARTIFACT_ROOT.
 
 ## Artifacts and measured comparison
 
 ```text
-<OUTPUT_ROOT>/baselines/vgg16/          # or vgg19; no core directories touched
+<run_root>/baselines/vgg16/          # or vgg19; no core directories touched
   checkpoints/stage1|stage2/
     best.keras, last.keras
     state.json, contract.json, trainability.json

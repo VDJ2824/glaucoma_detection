@@ -8,13 +8,14 @@ DEFAULT_REDUCE_LR = {'factor': 0.5, 'patience': 2, 'min_delta': 0.0001, 'min_lr'
 def make_callbacks(cfg, paths, contract_hash, state=None):
     import tensorflow as tf
     state = state or {}
+    (paths['directory']/'best.pending.keras').unlink(missing_ok=True)
     early_cfg = cfg['training']['early_stopping']
     lr_cfg = {**DEFAULT_REDUCE_LR, **cfg['training'].get('reduce_lr', {})}
     early = tf.keras.callbacks.EarlyStopping(
         monitor='val_loss', mode='min', patience=early_cfg['patience'],
         min_delta=early_cfg['min_delta'], restore_best_weights=early_cfg['restore_best_weights'])
     checkpoint = tf.keras.callbacks.ModelCheckpoint(
-        filepath=str(paths['best']), monitor='val_loss', mode='min', save_best_only=True,
+        filepath=str(paths['directory']/'best.pending.keras'), monitor='val_loss', mode='min', save_best_only=True,
         initial_value_threshold=state.get('best_val_loss'))
     reduce = tf.keras.callbacks.ReduceLROnPlateau(
         monitor='val_loss', mode='min', factor=lr_cfg.get('factor', 0.5),
@@ -57,12 +58,11 @@ def make_callbacks(cfg, paths, contract_hash, state=None):
                       'optimizer_iterations': int(self.model.optimizer.iterations.numpy()),
                       'early_stopping': callback_state(early, ('best', 'wait', 'best_epoch')),
                       'reduce_lr': callback_state(reduce, ('best', 'wait', 'cooldown_counter'))}
-            # Save last before state, and detect a mismatched interrupted write on resume.
-            temporary = paths['last'].with_name('last.tmp.keras')
-            self.model.save(temporary)
-            temporary.replace(paths['last'])
-            write_json(paths['history'], self.history)
-            write_json(paths['state'], record)
+            from .recovery import commit_epoch
+            pending=paths['directory']/'best.pending.keras'
+            best_source=pending if pending.exists() else paths['best']
+            commit_epoch(self.model,paths,record,best_source)
+            pending.unlink(missing_ok=True)
 
     for key in ('best', 'csv', 'history', 'state'):
         paths[key].parent.mkdir(parents=True, exist_ok=True)
