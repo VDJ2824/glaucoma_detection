@@ -31,28 +31,25 @@ def test_platform_detection_prioritizes_kaggle(kaggle,colab,expected,monkeypatch
     assert namespace['PLATFORM']==expected
     if expected=='kaggle':
         assert str(namespace['REPO_ROOT']).startswith('/kaggle/working')
-        assert '/content/drive' not in str(namespace['ARTIFACT_ROOT'])
+        assert '/content/drive' not in str(namespace['SESSION_FILE'])
     elif expected=='colab':
-        assert str(namespace['ARTIFACT_ROOT']).startswith('/content/drive')
+        assert str(namespace['SESSION_FILE']).startswith('/content/drive')
     else:
-        assert str(namespace['ARTIFACT_ROOT']).startswith(str(namespace['REPO_ROOT']))
-    for flag in ('RUN_SETUP','INSTALL_DEPENDENCIES','EXPORT_SNAPSHOT','MOUNT_DRIVE',
-                 'BUILD_MODEL','RUN_FORWARD_SMOKE','RUN_STAGE1','RUN_STAGE2',
-                 'SHOW_HISTORY','SAVE_HISTORY_PLOT','ALLOW_IMAGENET_DOWNLOAD'):
+        assert str(namespace['SESSION_FILE']).startswith(str(namespace['REPO_ROOT']))
+    for flag in ('RUN_CLOUD_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES','RELOCATE_FROZEN_SESSION',
+                 'LOAD_METADATA','BUILD_MODEL','RUN_FORWARD_SMOKE','RUN_STAGE1','RUN_STAGE2',
+                 'RESUME_STAGE1','RESUME_STAGE2','SHOW_HISTORY','SAVE_HISTORY_PLOT','ALLOW_IMAGENET_DOWNLOAD'):
         assert namespace[flag] is False
-    assert namespace['WEIGHTS'] == 'imagenet'
-
+    assert namespace['WEIGHTS'] is None
 
 
 @pytest.mark.parametrize('version,valid',[((3,9),False),((3,10),True),((3,12),True),((3,13),True),((3,14),False)])
 def test_setup_version_guard_without_mount_or_clone(version,valid):
-    namespace={'RUN_SETUP':True,'MOUNT_DRIVE':False,'REPOSITORY_SOURCE':str(ROOT),
-               'REPOSITORY_REVISION':'unused-local','PLATFORM':'local','REPO_ROOT':ROOT,
-               'Path':Path,'sys':SimpleNamespace(version_info=version,path=[])}
+    namespace={'RUN_CLOUD_SETUP':True,'CLONE_REPOSITORY':False,'INSTALL_DEPENDENCIES':False,
+               'PLATFORM':'local','REPO_ROOT':ROOT,'sys':SimpleNamespace(version_info=version,path=[])}
     if valid:exec(code_cells()[1],namespace)
     else:
         with pytest.raises(RuntimeError,match='3.10–3.13'):exec(code_cells()[1],namespace)
-
 
 
 @pytest.mark.parametrize('version,numpy_version,tf_version',[('3.12','2.0.2','2.20.0'),('3.13','2.1.0','2.21.0')])

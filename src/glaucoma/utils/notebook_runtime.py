@@ -55,8 +55,7 @@ def save_session(cfg, path):
     if path.is_relative_to(dataset):
         raise ValueError('Session settings must be outside the original dataset directory')
     path.parent.mkdir(parents=True, exist_ok=True)
-    from glaucoma.training.artifacts import write_json
-    write_json(path, cfg)
+    path.write_text(json.dumps(cfg, indent=2) + '\n')
     return path
 
 
@@ -96,7 +95,7 @@ def verify_tensorflow():
 
 
 
-def relocate_frozen_session(session_path, metadata_path, dataset_root, artifact_root, run_name='development', *, preserve_manifest=False):
+def relocate_frozen_session(session_path, metadata_path, dataset_root, artifact_root, run_name='development'):
     """Explicit flat-directory path relocation only; no new labels or splits.
 
     Original JSON/CSV/images remain untouched. Reject basename collisions,
@@ -108,17 +107,6 @@ def relocate_frozen_session(session_path, metadata_path, dataset_root, artifact_
     session_path = Path(session_path).expanduser().resolve()
     metadata_path = Path(metadata_path).expanduser().resolve()
     original = load_session(session_path)
-    if preserve_manifest:
-        from glaucoma.evaluation.checkpoints import read_manifest
-        read_manifest(metadata_path)
-        if not Path(dataset_root).is_dir():raise ValueError('The relocated image directory must already exist')
-        from .run_context import bind_session
-        target = Path(artifact_root).resolve()/'runs'/run_name
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', run_name):
-            raise ValueError('Use a simple run name')
-        cfg = bind_session(original,target,dataset_root,metadata_path)
-        return cfg, target/'environment/session.json'
-
     frame = pd.read_csv(metadata_path, dtype=str, keep_default_na=False)
     if not set(COLUMNS).issubset(frame.columns) or frame.empty:
         raise ValueError('A nonempty frozen metadata CSV with the six schema columns is required')

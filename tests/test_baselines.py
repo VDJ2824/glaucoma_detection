@@ -197,10 +197,10 @@ def test_baseline_notebook_is_outputfree_disabled_and_syntactically_valid(tmp_pa
         if cell['cell_type']=='code':
             assert cell['outputs']==[] and cell['execution_count'] is None
             source=''.join(cell['source']);ast.parse(source);exec(compile(source,str(NOTEBOOK),'exec'),scope)
-    flags=['RUN_SETUP','INSTALL_DEPENDENCIES','EXPORT_SNAPSHOT','VERIFY_FROZEN_MANIFEST','RUN_OFFLINE_SMOKE',
-           'ALLOW_IMAGENET_DOWNLOAD','RUN_STAGE1','RUN_STAGE2','SHOW_SELECTION','SAVE_HISTORY_PLOT','RUN_TEST']
+    flags=['RUN_PLATFORM_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES','VERIFY_FROZEN_MANIFEST','RUN_OFFLINE_SMOKE',
+           'ALLOW_IMAGENET_DOWNLOAD','RUN_STAGE1','RESUME_STAGE1','RUN_STAGE2','RESUME_STAGE2','SHOW_SELECTION','SAVE_HISTORY_PLOT','RUN_TEST']
     assert all(scope[name] is False for name in flags)
-    assert scope['baseline_cfg'] is None and scope['BASELINE_MODEL']=='vgg16'
+    assert scope['cfg'] is None and scope['BASELINE_MODEL']=='vgg16'
     assert set(tmp_path.rglob('*'))==before
 
 

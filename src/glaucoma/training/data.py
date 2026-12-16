@@ -15,8 +15,6 @@ def load_training_metadata(path, cfg, flat_image_root=None):
     Test CSV rows are discarded before label/path checks. No test image is opened
     or stat'ed, and no train/validation decoding occurs until iteration.
     """
-    from glaucoma.utils.run_context import physical_root
-    flat_image_root = flat_image_root or physical_root(cfg)
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
     if not set(COLUMNS).issubset(frame):
         raise ValueError('Frozen CSV requires the six metadata schema columns')

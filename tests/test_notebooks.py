@@ -75,8 +75,8 @@ def test_training_notebook_defaults_do_not_construct_or_fit(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize('filename,flags', [
-    ('04_model_evaluation.ipynb', ('RUN_SETUP','INSTALL_DEPENDENCIES','EXPORT_SNAPSHOT','VERIFY_CHECKPOINTS','RUN_MODEL_VALIDATION','SHOW_SAVED_TABLES')),
-    ('05_ensemble_optimization.ipynb', ('RUN_SETUP','INSTALL_DEPENDENCIES','EXPORT_SNAPSHOT','RUN_ENSEMBLE_LEARNING','RUN_FINAL_TEST','SHOW_SAVED_TABLES')),
+    ('04_model_evaluation.ipynb', ('RUN_PLATFORM_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES','VERIFY_CHECKPOINTS','RUN_MODEL_VALIDATION','SHOW_SAVED_TABLES')),
+    ('05_ensemble_optimization.ipynb', ('RUN_PLATFORM_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES','RUN_ENSEMBLE_LEARNING','RUN_FINAL_TEST','COPY_VALIDATION_HANDOFF','SHOW_SAVED_TABLES')),
 ])
 def test_phase4_notebook_default_has_no_checkpoint_or_prediction_calls(tmp_path,monkeypatch,filename,flags):
     from glaucoma.evaluation import workflow,checkpoints
@@ -126,7 +126,7 @@ def test_gradcam_notebook_defaults_never_inspect_or_explain(tmp_path,monkeypatch
     namespace={};before=set(tmp_path.rglob('*'))
     for cell in notebook['cells']:
         if cell['cell_type']=='code':exec(compile(''.join(cell['source']),'06_gradcam_analysis','exec'),namespace)
-    assert all(namespace[key] is False for key in ('RUN_SETUP','INSTALL_DEPENDENCIES','EXPORT_SNAPSHOT',
+    assert all(namespace[key] is False for key in ('RUN_PLATFORM_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES',
                                                   'RUN_GRADCAM','ALLOW_TEST_ANALYSIS','INSPECT_SAVED_PREDICTIONS','SHOW_PRIVATE_PANELS'))
     assert namespace['analysis_result'] is None
     assert set(tmp_path.rglob('*'))==before
