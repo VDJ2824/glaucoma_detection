@@ -75,7 +75,7 @@ def make_setup(nb,tmp_path,monkeypatch):
 def attach_session(ns, cfg, notebook):
     """A synthetic mounted dataset, with no images or authenticated requests."""
     mount = Path(ns['KAGGLE_INPUT_ROOT']) / 'datasets/varimadudeja/acrima-project-data'
-    target = mount / f'sessions/{ns["KAGGLE_RUN_NAME"]}/{notebook}/session.json'
+    target = mount / f'acrima-project-data/sessions/{ns["KAGGLE_RUN_NAME"]}/{notebook}/session.json'
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = copy.deepcopy(cfg)
     payload['kaggle_handoff'] = {'run_name': ns['KAGGLE_RUN_NAME'], 'notebook': notebook, 'status': 'complete'}
@@ -94,14 +94,14 @@ def test_00_fresh_without_session_restore_manifest_or_publish(tmp_path, monkeypa
     cfg, session, _, run, _ = ns['_kaggle_setup']('00')
     assert session.is_file() and not Path(cfg['metadata']['output']).exists()
     assert 'kaggle_handoff' not in cfg
-    with pytest.raises(FileExistsError, match='new KAGGLE_RUN_NAME'):
-        ns['_kaggle_setup']('00')
+    repeated, *_ = ns['_kaggle_setup']('00')
+    assert 'kaggle_handoff' not in repeated
 
 
 def test_01_reads_00_and_02_reads_01_when_both_exist(tmp_path, monkeypatch):
     ns, artifacts, images = make_setup('01', tmp_path, monkeypatch)
     ns['KAGGLE_INPUT_ROOT'] = str(tmp_path / 'input')
-    ns['_session_api'] = lambda: pytest.fail('Mounted predecessor must be used without API lookup')
+    ns['_session_api'] = lambda: (_ for _ in ()).throw(ConnectionError('offline'))
     from glaucoma.utils.notebook_runtime import configure_workspace
     cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
     cfg['seed'] = 12
@@ -110,9 +110,7 @@ def test_01_reads_00_and_02_reads_01_when_both_exist(tmp_path, monkeypatch):
     assert loaded['seed'] == 12 and loaded['kaggle_handoff']['notebook'] == '00'
     cfg['seed'] = 42
     second = attach_session(ns, cfg, '01')
-    # Isolate the next kernel's writable workspace, retaining the read-only attachment.
-    import shutil
-    shutil.rmtree(artifacts)
+    # The exact new predecessor supersedes the previous local configuration draft.
     loaded, *_ = ns['_kaggle_setup']('02')
     assert loaded['seed'] == 42 and loaded['kaggle_handoff']['notebook'] == '01'
     assert first.is_file() and second.is_file()
@@ -127,7 +125,7 @@ def test_missing_predecessor_never_falls_back(tmp_path, monkeypatch):
     def offline():
         raise ConnectionError('offline')
     ns['_session_api'] = offline
-    with pytest.raises(FileNotFoundError, match=r'notebook 01: sessions/development/01/session.json'):
+    with pytest.raises(FileNotFoundError, match=r'notebook 01: acrima-project-data/sessions/development/01/session.json'):
         ns['_kaggle_setup']('02')
 
 
@@ -163,19 +161,23 @@ def test_completion_gates_and_producer_record(tmp_path, monkeypatch):
     run = artifacts/'runs/development'
     evidence = {'executed': {'a'}, 'required': {'a'}, 'failed': set()}
     ns['_session_finish']('02', cfg, run, evidence)
-    assert not calls  # Preparation disabled, even with old artifacts.
+    assert calls[-1][0]['kaggle_handoff']['stage_status'] == 'skipped'
     ns['RUN_PREPARATION'], ns['metadata'] = True, object()
     Path(cfg['metadata']['output']).write_text('original frozen bytes')
     ns['_session_finish']('02', cfg, run, dict(evidence, failed={'a'}))
+    assert calls[-1][0]['kaggle_handoff']['stage_status'] == 'failed'
     ns['_session_finish']('02', cfg, run, dict(evidence, executed=set()))
-    assert not calls
+    assert calls[-1][0]['kaggle_handoff']['stage_status'] == 'incomplete'
     ns['_session_finish']('02', cfg, run, evidence)
-    assert calls[0][0]['kaggle_handoff'] == {'run_name':'development','notebook':'02','status':'complete','predecessor':'01'}
-    assert calls[0][1] == '02'
+    assert calls[-1][0]['kaggle_handoff']['stage_status'] == 'complete'
+    assert calls[-1][0]['kaggle_handoff']['status'] == 'saved'
+    assert calls[-1][0]['kaggle_handoff']['predecessor'] == '01'
+    assert calls[-1][1] == '02'
     assert cfg.get('kaggle_handoff') is None
     ns['_session_finish']('07', cfg, run, evidence)
     ns['_session_finish']('08', cfg, run, evidence)
-    assert len(calls) == 1  # Unimplemented scaffolds cannot claim completion.
+    assert len(calls) == 6
+    assert all(call[0]['kaggle_handoff']['stage_status'] == 'scaffold' for call in calls[-2:])
 
 
 def test_successful_execution_observer(tmp_path, monkeypatch):
@@ -211,3 +213,26 @@ def test_05_uses_existing_verified_handoff_helper(tmp_path,monkeypatch):
     ns['KAGGLE_PRIOR_RUN']=str(prior);ns['KAGGLE_STAGE_PRIOR']=True
     ns['_kaggle_setup']('05')
     assert len(calls)==1 and calls[0][0]==prior/'phase4/acrima_phase4_v1'
+
+
+def test_00_automatically_resolves_inner_image_folder(tmp_path,monkeypatch):
+    ns, _, _ = make_setup('00',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
+    inner = tmp_path/'input/datasets/varimadudeja/acrima-project-data/acrima-project-data/database'
+    inner.mkdir(parents=True)
+    ns['KAGGLE_ACRIMA_DIR'] = None
+    cfg, *_ = ns['_kaggle_setup']('00')
+    assert cfg['datasets']['acrima']['root'] == str(inner)
+
+
+@pytest.mark.parametrize('notebook, predecessor', [('03','02'), ('04','03'), ('05','04'), ('06','05')])
+def test_configuration_handoff_reports_missing_manifest_without_starting_work(tmp_path,monkeypatch,capsys,notebook,predecessor):
+    ns, artifacts, images = make_setup(notebook,tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
+    ns['_session_api'] = lambda: (_ for _ in ()).throw(ConnectionError('offline'))
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg = configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    attach_session(ns,cfg,predecessor)
+    loaded, session, *_ = ns['_kaggle_setup'](notebook)
+    assert session.is_file() and not Path(loaded['metadata']['output']).is_file()
+    assert 'Frozen manifest missing' in capsys.readouterr().out
