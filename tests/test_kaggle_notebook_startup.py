@@ -125,7 +125,7 @@ def test_missing_predecessor_never_falls_back(tmp_path, monkeypatch):
     def offline():
         raise ConnectionError('offline')
     ns['_session_api'] = offline
-    with pytest.raises(FileNotFoundError, match=r'notebook 01: acrima-project-data/sessions/development/01/session.json'):
+    with pytest.raises(FileNotFoundError, match=r'development_01_session.json'):
         ns['_kaggle_setup']('02')
 
 
@@ -157,7 +157,7 @@ def test_completion_gates_and_producer_record(tmp_path, monkeypatch):
     from glaucoma.utils.notebook_runtime import configure_workspace
     cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
     calls = []
-    ns['_session_publish'] = lambda path, run, notebook: calls.append((json.loads(path.read_text()), notebook))
+    ns['_session_offer_download'] = lambda path, notebook, status: calls.append((json.loads(path.read_text()), notebook))
     run = artifacts/'runs/development'
     evidence = {'executed': {'a'}, 'required': {'a'}, 'failed': set()}
     ns['_session_finish']('02', cfg, run, evidence)
