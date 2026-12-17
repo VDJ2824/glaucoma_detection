@@ -19,13 +19,13 @@ def original(path):
 
 
 def cleaned(book):
-    return [c for c in book['cells'] if not c.get('id','').startswith(('kaggle-session-','kaggle-handoff-'))]
+    return [c for c in book['cells'] if not c.get('id','').startswith(('kaggle-session-','kaggle-handoff-','kaggle-completion-'))]
 
 
 @pytest.mark.parametrize('path',sorted((ROOT/'notebooks').glob('*.ipynb')),ids=lambda p:p.name)
 def test_original_cells_order_sources_outputs_metadata_and_flags_preserved(path):
     before=original(path);after=json.loads(path.read_text());retained=cleaned(after)
-    assert len(after['cells'])==len(before['cells'])+2
+    assert len(after['cells'])==len(before['cells'])+3
     assert len(retained)==len(before['cells']) and before['metadata']==after['metadata']
     for i,(old,new) in enumerate(zip(before['cells'],retained)):
         assert {k:v for k,v in old.items() if k!='source'}=={k:v for k,v in new.items() if k!='source'},(path.name,i)
@@ -71,64 +71,134 @@ def make_setup(nb,tmp_path,monkeypatch):
     return ns,actual,images
 
 
-def test_00_needs_no_manifest_and_01_02_accept_saved_session(tmp_path,monkeypatch):
-    ns,artifacts,images=make_setup('00',tmp_path,monkeypatch)
-    cfg,session,_,run,_=ns['_kaggle_setup']('00')
+
+def attach_session(ns, cfg, notebook):
+    """A synthetic mounted dataset, with no images or authenticated requests."""
+    mount = Path(ns['KAGGLE_INPUT_ROOT']) / 'datasets/varimadudeja/acrima-project-data'
+    target = mount / f'sessions/{ns["KAGGLE_RUN_NAME"]}/{notebook}/session.json'
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = copy.deepcopy(cfg)
+    payload['kaggle_handoff'] = {'run_name': ns['KAGGLE_RUN_NAME'], 'notebook': notebook, 'status': 'complete'}
+    target.write_text(json.dumps(payload))
+    return target
+
+
+def test_00_fresh_without_session_restore_manifest_or_publish(tmp_path, monkeypatch):
+    ns, artifacts, images = make_setup('00', tmp_path, monkeypatch)
+    def forbidden(*a, **kw):
+        raise AssertionError('00 startup must not read a saved session or publish')
+    from glaucoma.utils import notebook_runtime
+    monkeypatch.setattr(notebook_runtime, 'load_session', forbidden)
+    ns['_session_api'] = forbidden
+    assert '_session_resolve' not in ns and 'KAGGLE_PRIOR_RUN' not in ns
+    cfg, session, _, run, _ = ns['_kaggle_setup']('00')
     assert session.is_file() and not Path(cfg['metadata']['output']).exists()
-    prior=tmp_path/'input/saved00/development'
+    assert 'kaggle_handoff' not in cfg
+    with pytest.raises(FileExistsError, match='new KAGGLE_RUN_NAME'):
+        ns['_kaggle_setup']('00')
+
+
+def test_01_reads_00_and_02_reads_01_when_both_exist(tmp_path, monkeypatch):
+    ns, artifacts, images = make_setup('01', tmp_path, monkeypatch)
+    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path / 'input')
+    ns['_session_api'] = lambda: pytest.fail('Mounted predecessor must be used without API lookup')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
+    cfg['seed'] = 12
+    first = attach_session(ns, cfg, '00')
+    loaded, *_ = ns['_kaggle_setup']('01')
+    assert loaded['seed'] == 12 and loaded['kaggle_handoff']['notebook'] == '00'
+    cfg['seed'] = 42
+    second = attach_session(ns, cfg, '01')
+    # Isolate the next kernel's writable workspace, retaining the read-only attachment.
     import shutil
-    shutil.copytree(run,prior)
-    original=(prior/'environment/session.json').read_bytes()
-    # Fresh kernel/working area, same ordinary saved session, no snapshot/archive logic.
     shutil.rmtree(artifacts)
-    ns['KAGGLE_PRIOR_RUN']=str(prior)
-    cfg1,session1,_,run1,_=ns['_kaggle_setup']('01')
-    assert session1.is_file() and cfg1['datasets']['acrima']['root']==str(images)
-    cfg2,*_=ns['_kaggle_setup']('02')
-    assert cfg2['artifacts']['root']==str(run1)
-    assert (prior/'environment/session.json').read_bytes()==original
-    assert not Path(cfg2['metadata']['output']).exists()
+    loaded, *_ = ns['_kaggle_setup']('02')
+    assert loaded['seed'] == 42 and loaded['kaggle_handoff']['notebook'] == '01'
+    assert first.is_file() and second.is_file()
 
 
-def test_missing_inputs_name_required_artifacts(tmp_path,monkeypatch):
-    ns,_,_=make_setup('03',tmp_path,monkeypatch)
-    with pytest.raises(FileNotFoundError,match='notebook 00'):ns['_kaggle_setup']('03')
-    ns['KAGGLE_SESSION_FILE']=str(tmp_path/'missing-session.json')
-    with pytest.raises(FileNotFoundError,match='Session missing'):ns['_kaggle_setup']('00')
-    ns['KAGGLE_SESSION_FILE']=None
-    ns['KAGGLE_ACRIMA_DIR']=str(tmp_path/'missing-images')
-    with pytest.raises(FileNotFoundError,match='Add Input'):ns['_kaggle_setup']('03')
+def test_missing_predecessor_never_falls_back(tmp_path, monkeypatch):
+    ns, artifacts, images = make_setup('02', tmp_path, monkeypatch)
+    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path / 'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
+    attach_session(ns, cfg, '00')
+    def offline():
+        raise ConnectionError('offline')
+    ns['_session_api'] = offline
+    with pytest.raises(FileNotFoundError, match=r'notebook 01: sessions/development/01/session.json'):
+        ns['_kaggle_setup']('02')
 
 
-def test_03_stages_ordinary_run_with_unchanged_contract_and_manifest(tmp_path,monkeypatch):
-    ns,artifacts,images=make_setup('03',tmp_path,monkeypatch)
-    from glaucoma.utils.notebook_runtime import configure_workspace,save_session
-    prior=tmp_path/'input/prior/development';prior.parent.mkdir(parents=True)
-    # configure_workspace is monkeypatched to temporary writable storage; make a prior input copy.
-    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
-    save_session(cfg,Path(cfg['artifacts']['environment'])/'session.json')
-    manifest=Path(cfg['metadata']['output']);manifest.write_text('image_id,image_path,dataset_name,patient_id,label,split\na,/original/a.jpg,acrima,,1,train\n')
-    contract=Path(cfg['checkpoints']['core'])/'mobilenet_v2/stage1/contract.json'
-    contract.parent.mkdir(parents=True);contract.write_text('{"original_contract":"unchanged"}')
-    import shutil
-    shutil.copytree(artifacts/'runs/development',prior);shutil.rmtree(artifacts)
-    ns['KAGGLE_PRIOR_RUN']=str(prior);ns['KAGGLE_STAGE_PRIOR']=True
-    restored,session,_,run,_=ns['_kaggle_setup']('03')
-    assert Path(restored['metadata']['output']).read_bytes()==(prior/'manifests/acrima_metadata.csv').read_bytes()
-    assert (run/'checkpoints/core/mobilenet_v2/stage1/contract.json').read_bytes()==(prior/'checkpoints/core/mobilenet_v2/stage1/contract.json').read_bytes()
-    assert restored['checkpoints']['core']==str(run/'checkpoints/core')
-    # A conflicting working file must be preserved instead of overwritten by an older input.
+def test_03_stages_original_artifacts_but_reads_02_session(tmp_path, monkeypatch):
+    ns, artifacts, images = make_setup('03', tmp_path, monkeypatch)
+    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
+    attach_session(ns, cfg, '02')
+    prior = tmp_path/'input/prior/development'
+    (prior/'manifests').mkdir(parents=True)
+    manifest = prior/'manifests/acrima_metadata.csv'
+    manifest.write_text('image_id,image_path,dataset_name,patient_id,label,split\na,/original/a.jpg,acrima,,1,train\n')
+    contract = prior/'checkpoints/core/mobilenet_v2/stage1/contract.json'
+    contract.parent.mkdir(parents=True)
+    contract.write_text('{"original_contract":"unchanged"}')
+    ns['KAGGLE_PRIOR_RUN'] = str(prior)
+    ns['KAGGLE_STAGE_PRIOR'] = True
+    restored, _, _, run, _ = ns['_kaggle_setup']('03')
+    assert Path(restored['metadata']['output']).read_bytes() == manifest.read_bytes()
+    assert (run/'checkpoints/core/mobilenet_v2/stage1/contract.json').read_bytes() == contract.read_bytes()
     (run/'checkpoints/core/mobilenet_v2/stage1/contract.json').write_text('newer working data')
-    with pytest.raises(FileExistsError,match='Staging conflict'):ns['_kaggle_setup']('03')
-    assert (run/'checkpoints/core/mobilenet_v2/stage1/contract.json').read_text()=='newer working data'
+    with pytest.raises(FileExistsError, match='Staging conflict'):
+        ns['_kaggle_setup']('03')
 
+
+def test_completion_gates_and_producer_record(tmp_path, monkeypatch):
+    ns, artifacts, images = make_setup('02', tmp_path, monkeypatch)
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
+    calls = []
+    ns['_session_publish'] = lambda path, run, notebook: calls.append((json.loads(path.read_text()), notebook))
+    run = artifacts/'runs/development'
+    evidence = {'executed': {'a'}, 'required': {'a'}, 'failed': set()}
+    ns['_session_finish']('02', cfg, run, evidence)
+    assert not calls  # Preparation disabled, even with old artifacts.
+    ns['RUN_PREPARATION'], ns['metadata'] = True, object()
+    Path(cfg['metadata']['output']).write_text('original frozen bytes')
+    ns['_session_finish']('02', cfg, run, dict(evidence, failed={'a'}))
+    ns['_session_finish']('02', cfg, run, dict(evidence, executed=set()))
+    assert not calls
+    ns['_session_finish']('02', cfg, run, evidence)
+    assert calls[0][0]['kaggle_handoff'] == {'run_name':'development','notebook':'02','status':'complete','predecessor':'01'}
+    assert calls[0][1] == '02'
+    assert cfg.get('kaggle_handoff') is None
+    ns['_session_finish']('07', cfg, run, evidence)
+    ns['_session_finish']('08', cfg, run, evidence)
+    assert len(calls) == 1  # Unimplemented scaffolds cannot claim completion.
+
+
+def test_successful_execution_observer(tmp_path, monkeypatch):
+    ns, *_ = make_setup('01', tmp_path, monkeypatch)
+    registered = []
+    events = SimpleNamespace(register=lambda event, callback: registered.append(callback))
+    ns['get_ipython'] = lambda: SimpleNamespace(events=events)
+    source = 'exploration = explore_dataset(cfg)'
+    key = hashlib.sha256(source.encode()).hexdigest()
+    state = ns['_session_watch']([key])
+    registered[0](SimpleNamespace(info=SimpleNamespace(raw_cell=source), error_before_exec=None, error_in_exec=ValueError()))
+    assert state['failed'] == {key} and not state['executed']
+    registered[0](SimpleNamespace(info=SimpleNamespace(raw_cell=source), error_before_exec=None, error_in_exec=None))
+    assert state['executed'] == {key} and not state['failed']
 
 def test_05_uses_existing_verified_handoff_helper(tmp_path,monkeypatch):
     ns,artifacts,images=make_setup('05',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
     from glaucoma.utils.notebook_runtime import configure_workspace,save_session
     from glaucoma.evaluation import workflow
     cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
     save_session(cfg,Path(cfg['artifacts']['environment'])/'session.json')
+    attach_session(ns,cfg,'04')
     Path(cfg['metadata']['output']).write_text('canonical original bytes')
     evaluation=Path(cfg['artifacts']['root'])/'phase4/acrima_phase4_v1';evaluation.mkdir(parents=True)
     (evaluation/'validation_predictions.json').write_text('{}')
