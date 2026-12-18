@@ -236,3 +236,29 @@ def test_configuration_handoff_reports_missing_manifest_without_starting_work(tm
     loaded, session, *_ = ns['_kaggle_setup'](notebook)
     assert session.is_file() and not Path(loaded['metadata']['output']).is_file()
     assert 'Frozen manifest missing' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('notebook', [f'{i:02d}' for i in range(9)])
+def test_observer_rerun_handles_registered_and_stale_references(tmp_path, monkeypatch, notebook):
+    ns, *_ = make_setup(notebook, tmp_path, monkeypatch)
+    callbacks = []
+    def register(event, callback):
+        assert event == 'post_run_cell'
+        callbacks.append(callback)
+    def unregister(event, callback):
+        assert event == 'post_run_cell'
+        # Match IPython's behavior when a callback is already absent.
+        callbacks.remove(callback)
+    ns['get_ipython'] = lambda: SimpleNamespace(events=SimpleNamespace(register=register, unregister=unregister))
+    source = 'required_work()'
+    key = hashlib.sha256(source.encode()).hexdigest()
+    first = ns['_session_watch']([key])
+    old_callback = callbacks[0]
+    second = ns['_session_watch']([key])
+    assert len(callbacks) == 1 and callbacks[0] is not old_callback
+    callbacks.clear()  # Kernel registry reset, with the global reference retained.
+    third = ns['_session_watch']([key])
+    assert len(callbacks) == 1
+    callbacks[0](SimpleNamespace(info=SimpleNamespace(raw_cell=source), error_before_exec=None, error_in_exec=None))
+    assert third['executed'] == {key}
+    assert not first['executed'] and not second['executed']
