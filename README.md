@@ -136,7 +136,7 @@ acrima-project-data/
   manifests/acrima_chain_v1_acrima_metadata.csv
 ```
 
-The 02 session records the manifest filename and SHA-256 checksum. Notebooks 03–08 verify this record and read the uploaded CSV directly from Input. A missing or altered CSV stops the handoff; no splits or image paths are regenerated. Sessions saved after skipped/failed preparation do not advertise a newly prepared manifest. Checkpoints, histories and predictions remain separate private artifacts; the manifest/session downloads do not include them.
+The 02 session records the manifest filename and SHA-256 checksum. Notebooks 03–08 verify this record and read the uploaded CSV directly from Input. Older sessions without a manifest record also search Input for the run-specific filename, then `acrima-project-data/manifests/acrima_metadata.csv` and `acrima-project-data/acrima_metadata.csv`. Their original provenance hash cannot be verified retroactively; the uploaded bytes are retained and a hash is recorded for future handoffs. Later notebooks never fall back to an Output CSV. A recorded but missing/altered CSV stops the handoff; no splits or image paths are regenerated. Notebook 02 also offers a download of an existing frozen CSV when preparation is skipped; its session still records the actual skipped status. Failed preparation does not advertise a newly prepared manifest. Checkpoints, histories and predictions remain separate private artifacts; the manifest/session downloads do not include them.
 
 ## Dataset folder organization
 

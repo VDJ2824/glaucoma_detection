@@ -103,3 +103,54 @@ def test_02_reuses_own_uploaded_manifest_without_preparing_again(tmp_path,monkey
     assert working.read_bytes()==content and uploaded.read_bytes()==content
     assert working!=uploaded
     assert loaded['kaggle_frozen_manifest']==saved['kaggle_frozen_manifest']
+
+
+@pytest.mark.parametrize('relative',['acrima-project-data/acrima_metadata.csv','acrima-project-data/manifests/acrima_metadata.csv','acrima-project-data/manifests/development_acrima_metadata.csv'])
+def test_legacy_session_finds_manifest_in_input_not_output(tmp_path,monkeypatch,relative):
+    ns,artifacts,images=make_setup('03',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    assert 'kaggle_frozen_manifest' not in cfg
+    attach_session(ns,cfg,'02')
+    content=b'image_id,image_path,dataset_name,patient_id,label,split\na,/original/a.jpg,acrima,,1,train\n'
+    uploaded=ns['_session_mount']()/relative
+    uploaded.parent.mkdir(parents=True,exist_ok=True);uploaded.write_bytes(content)
+    Path(cfg['metadata']['output']).write_bytes(b'wrong working-directory manifest')
+    loaded,*_=ns['_kaggle_setup']('03')
+    assert Path(loaded['metadata']['output'])==uploaded
+    assert uploaded.read_bytes()==content
+    assert loaded['kaggle_frozen_manifest']['sha256']==hashlib.sha256(content).hexdigest()
+
+
+def test_manifest_not_taken_from_output_when_input_missing(tmp_path,monkeypatch):
+    ns,artifacts,images=make_setup('03',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    attach_session(ns,cfg,'02')
+    working=Path(cfg['metadata']['output']);working.write_bytes(b'stale working CSV')
+    loaded,*_=ns['_kaggle_setup']('03')
+    expected=ns['_session_mount']()/'acrima-project-data/manifests/development_acrima_metadata.csv'
+    assert Path(loaded['metadata']['output'])==expected and not expected.exists()
+    assert working.read_bytes()==b'stale working CSV'
+
+
+def test_02_existing_input_csv_is_downloadable_without_repreparation(tmp_path,monkeypatch):
+    ns,artifacts,images=make_setup('02',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    attach_session(ns,cfg,'02')
+    uploaded=ns['_session_mount']()/'acrima-project-data/acrima_metadata.csv'
+    content=b'original frozen CSV bytes\r\n';uploaded.write_bytes(content)
+    loaded,*_=ns['_kaggle_setup']('02')
+    links=[];ns['_file_download_link']=lambda path,label:links.append(path)
+    ns['_session_offer_download']=lambda path,notebook,status:path
+    # RUN_PREPARATION remains off. A prepared input CSV can be downloaded again.
+    result=ns['_session_finish']('02',loaded,artifacts/'runs/development',{'required':set(),'executed':set(),'failed':set()})
+    assert len(links)==1 and links[0].read_bytes()==content
+    saved=json.loads(result.read_text())
+    assert saved['kaggle_handoff']['stage_status']=='skipped'
+    assert saved['kaggle_frozen_manifest']['sha256']==hashlib.sha256(content).hexdigest()
+    assert uploaded.read_bytes()==content

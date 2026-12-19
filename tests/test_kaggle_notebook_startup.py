@@ -139,6 +139,9 @@ def test_03_stages_original_artifacts_but_reads_02_session(tmp_path, monkeypatch
     (prior/'manifests').mkdir(parents=True)
     manifest = prior/'manifests/acrima_metadata.csv'
     manifest.write_text('image_id,image_path,dataset_name,patient_id,label,split\na,/original/a.jpg,acrima,,1,train\n')
+    uploaded = ns['_session_mount']()/'acrima-project-data/manifests/development_acrima_metadata.csv'
+    uploaded.parent.mkdir(parents=True,exist_ok=True)
+    uploaded.write_bytes(manifest.read_bytes())
     contract = prior/'checkpoints/core/mobilenet_v2/stage1/contract.json'
     contract.parent.mkdir(parents=True)
     contract.write_text('{"original_contract":"unchanged"}')
