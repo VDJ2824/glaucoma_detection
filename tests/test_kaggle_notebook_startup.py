@@ -90,7 +90,7 @@ def test_00_fresh_without_session_restore_manifest_or_publish(tmp_path, monkeypa
     from glaucoma.utils import notebook_runtime
     monkeypatch.setattr(notebook_runtime, 'load_session', forbidden)
     ns['_session_api'] = forbidden
-    assert '_session_resolve' not in ns and 'KAGGLE_PRIOR_RUN' not in ns
+    assert '_session_find' in ns and 'KAGGLE_PRIOR_RUN' not in ns
     cfg, session, _, run, _ = ns['_kaggle_setup']('00')
     assert session.is_file() and not Path(cfg['metadata']['output']).exists()
     assert 'kaggle_handoff' not in cfg
@@ -157,6 +157,7 @@ def test_completion_gates_and_producer_record(tmp_path, monkeypatch):
     from glaucoma.utils.notebook_runtime import configure_workspace
     cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
     calls = []
+    ns['_file_download_link'] = lambda path, label: None
     ns['_session_offer_download'] = lambda path, notebook, status: calls.append((json.loads(path.read_text()), notebook))
     run = artifacts/'runs/development'
     evidence = {'executed': {'a'}, 'required': {'a'}, 'failed': set()}
@@ -262,3 +263,28 @@ def test_observer_rerun_handles_registered_and_stale_references(tmp_path, monkey
     callbacks[0](SimpleNamespace(info=SimpleNamespace(raw_cell=source), error_before_exec=None, error_in_exec=None))
     assert third['executed'] == {key}
     assert not first['executed'] and not second['executed']
+
+
+@pytest.mark.parametrize('notebook',['00','01','02'])
+def test_first_notebooks_prefer_own_uploaded_session(tmp_path,monkeypatch,notebook):
+    ns,artifacts,images=make_setup(notebook,tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    cfg['seed']=123
+    source=attach_session(ns,cfg,notebook)
+    original=source.read_bytes()
+    loaded,*_=ns['_kaggle_setup'](notebook)
+    assert loaded['seed']==123 and loaded['kaggle_handoff']['notebook']==notebook
+    assert source.read_bytes()==original
+
+
+def test_training_still_reads_02_not_its_own_saved_session(tmp_path,monkeypatch):
+    ns,artifacts,images=make_setup('03',tmp_path,monkeypatch)
+    ns['KAGGLE_INPUT_ROOT']=str(tmp_path/'input')
+    from glaucoma.utils.notebook_runtime import configure_workspace
+    cfg=configure_workspace(ROOT/'configs/project.yaml',images,artifacts,'development')
+    cfg['seed']=123;attach_session(ns,cfg,'02')
+    cfg['seed']=456;attach_session(ns,cfg,'03')
+    loaded,*_=ns['_kaggle_setup']('03')
+    assert loaded['seed']==123 and loaded['kaggle_handoff']['notebook']=='02'

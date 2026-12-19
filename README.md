@@ -121,9 +121,22 @@ Colab runtime disks are temporary and GPU availability varies. Keep durable outp
 
 ## Kaggle Notebooks execution
 
-Import notebook 00 and attach your own verified ACRIMA dataset through Kaggle's input controls. Configure the session's accelerator and Internet options as needed for GitHub/pip. Edit the dataset path to the actual attached directory under `/kaggle/input` and use a repository clone under `/kaggle/working`. If Internet is unavailable, attach a repository archive and use an existing compatible environment instead of cloning/installing.
+Import notebook 00 and attach your own verified ACRIMA dataset through Kaggle's input controls. Configure the session's accelerator and Internet options as needed for GitHub/pip. Edit the dataset path to the actual attached directory under `/kaggle/input` and leave `KAGGLE_REPO_DIR` at `/tmp/glaucoma_detection`. Each fresh kernel clones the pinned Python source there for imports; it is runtime code, not a Dataset upload. Keeping it outside `/kaggle/working` prevents the repository and `.git` directory from being included in saved notebook Output. Existing working-directory checkouts are not automatically deleted. If Internet is unavailable, attach a repository archive and use an existing compatible environment instead of cloning/installing.
 
 Notebook 00 skips Colab Drive mounting on Kaggle and defaults outputs to `/kaggle/working/glaucoma_artifacts/runs/<run_name>`. Save a notebook version with outputs, then download the artifacts and upload/copy them to Google Drive for a durable archive. This project does not automatically authenticate or synchronize Kaggle with Drive. A saved batch run uses a clean session, so all setup/configuration must be reproducible there. See [Kaggle's notebook documentation](https://www.kaggle.com/docs/notebooks).
+
+Use `KAGGLE_RUN_NAME = "acrima_chain_v1"` consistently in notebooks 00–08. Notebooks 00–02 prefer their own uploaded session for this run when present. Otherwise 00 starts fresh and 01–02 load their immediate predecessor. Reopening 02 with its own session restores the checksum-verified frozen CSV without preparing new splits; leave `RUN_PREPARATION=False` to inspect/reuse it. Notebooks 03–08 retain the strict immediate-predecessor chain. Each final handoff cell downloads a uniquely named session JSON. Upload it manually to the inner `acrima-project-data/sessions/` directory of `varimadudeja/acrima-project-data`, save a Dataset version, and update the next notebook's attachment. The next notebook reads its immediate predecessor from Input; session handoff performs no API uploads.
+
+After successful, explicitly enabled preparation in notebook 02, its final cell also offers the byte-for-byte frozen manifest download `acrima_chain_v1_acrima_metadata.csv`. Upload both files before running 03:
+
+```text
+acrima-project-data/
+  database/                                    # unchanged original images
+  sessions/acrima_chain_v1_02_session.json
+  manifests/acrima_chain_v1_acrima_metadata.csv
+```
+
+The 02 session records the manifest filename and SHA-256 checksum. Notebooks 03–08 verify this record and read the uploaded CSV directly from Input. A missing or altered CSV stops the handoff; no splits or image paths are regenerated. Sessions saved after skipped/failed preparation do not advertise a newly prepared manifest. Checkpoints, histories and predictions remain separate private artifacts; the manifest/session downloads do not include them.
 
 ## Dataset folder organization
 

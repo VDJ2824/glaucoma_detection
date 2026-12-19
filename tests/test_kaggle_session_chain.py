@@ -87,7 +87,7 @@ def test_conflicting_or_wrong_producer_input_rejected(tmp_path, monkeypatch):
     canonical.unlink()
     data['kaggle_handoff']['notebook'] = '00'
     flat.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match='Invalid predecessor notebook 01'):
+    with pytest.raises(ValueError, match='Invalid predecessor/session for notebook 01'):
         ns['_session_resolve'](artifacts/'runs/development', '02')
 
 
@@ -108,5 +108,7 @@ def test_notebooks_preserve_workflow_and_have_no_session_network_code():
         for forbidden in ('kaggle_secrets','kagglesdk','_session_publish','_session_retry','_session_api','dataset_download'):
             assert forbidden not in prefix
         tree = ast.parse(prefix)
+        checkout = next(node.value.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='KAGGLE_REPO_DIR' for t in node.targets))
+        assert checkout == '/tmp/glaucoma_detection'
         names.add(next(node.value.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='KAGGLE_RUN_NAME' for t in node.targets)))
     assert names == {'acrima_chain_v1'}
