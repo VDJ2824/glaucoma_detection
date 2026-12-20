@@ -223,6 +223,8 @@ def test_all_notebooks_prepare_drive_before_loading_predecessor(notebook):
     assert settings['RUN_KAGGLE_SETUP'] is False
     assert settings['KAGGLE_RUN_NAME'] == 'acrima_chain_v1'
     assert settings['KAGGLE_RCLONE_SECRET'] == 'RCLONE_CONFIG'
+    assert settings['KAGGLE_RCLONE_SECRET_FORMAT'] == 'base64'
+    assert 'secret_format=KAGGLE_RCLONE_SECRET_FORMAT' in startup
     assert settings['KAGGLE_INSTALL_RCLONE'] is True
     assert 'Stage status:' in ''.join(book['cells'][-1]['source'])
 
