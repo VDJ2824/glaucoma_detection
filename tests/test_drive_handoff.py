@@ -102,7 +102,8 @@ def test_secrets_outside_output_permissions_and_sanitized_rclone_error(tmp_path,
     assert seen and all(not p.exists() for p in seen)
 
 
-def test_rclone_uses_copy_and_hash_check_without_remote_deletion(tmp_path,monkeypatch):
+@pytest.mark.parametrize('encoded', [False, True])
+def test_rclone_uses_copy_and_hash_check_without_remote_deletion(tmp_path,monkeypatch,encoded):
     import glaucoma.utils.drive_handoff as module
     monkeypatch.setattr(module.shutil,'which',lambda binary:'/fake/rclone')
     commands=[]
@@ -110,12 +111,62 @@ def test_rclone_uses_copy_and_hash_check_without_remote_deletion(tmp_path,monkey
         commands.append(args)
         return SimpleNamespace(returncode=0,stderr='',stdout='')
     monkeypatch.setattr(module.subprocess,'run',invoke)
-    transport=RcloneTransport(secret_reader=lambda name:'[gdrive]\ntype=drive\ntoken=private\n')
+    secret = '[gdrive]\ntype=drive\ntoken=private\n'
+    if encoded:
+        import base64
+        secret = 'base64:' + base64.b64encode(secret.encode()).decode()
+    transport=RcloneTransport(secret_reader=lambda name:secret)
     transport.copy(tmp_path,'gdrive:run',['manifests/a.csv'])
     transport.check(tmp_path,'gdrive:run',['manifests/a.csv'])
     assert [args[1] for args in commands]==['copy','check']
     assert '--checksum' in commands[0] and '--one-way' in commands[1]
     assert all('--size-only' not in args and '--delete-excluded' not in args for args in commands)
+
+
+@pytest.mark.parametrize('secret', ['[gdrive] type = drive token = PRIVATE', 'base64:PRIVATE!'])
+def test_invalid_secret_is_sanitized(secret, monkeypatch):
+    import glaucoma.utils.drive_handoff as module
+    monkeypatch.setattr(module.shutil, 'which', lambda binary: '/fake/rclone')
+    with pytest.raises(DriveTransferError, match='check access and format') as caught:
+        with RcloneTransport(secret_reader=lambda name: secret)._credentials():
+            pytest.fail('Malformed configuration must not be accepted')
+    assert 'PRIVATE' not in str(caught.value)
+
+
+def test_prepare_rclone_existing_binary_does_not_install(monkeypatch):
+    import glaucoma.utils.drive_handoff as module
+    monkeypatch.setattr(module.shutil, 'which', lambda name: '/fake/' + name)
+    monkeypatch.setattr(module.subprocess, 'run', lambda *a, **kw: pytest.fail('No installation needed'))
+    module.ensure_rclone(install_if_missing=True)
+
+
+@pytest.mark.parametrize('failure', [None, 'update', 'install'])
+def test_prepare_rclone_installation_and_failure(monkeypatch, failure):
+    import glaucoma.utils.drive_handoff as module
+    installed = []
+    monkeypatch.setattr(module.shutil, 'which', lambda name: '/fake/' + name if name == 'apt-get' or installed else None)
+    calls = []
+    def execute(args, **kwargs):
+        calls.append(args)
+        if failure in args:
+            return SimpleNamespace(returncode=42)
+        if 'install' in args:
+            installed.append(True)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(module.subprocess, 'run', execute)
+    if failure:
+        with pytest.raises(DriveTransferError, match='Install rclone failed'):
+            module.ensure_rclone(install_if_missing=True)
+    else:
+        module.ensure_rclone(install_if_missing=True)
+        assert len(calls) == 2
+
+
+def test_prepare_rclone_installation_requires_opt_in(monkeypatch):
+    import glaucoma.utils.drive_handoff as module
+    monkeypatch.setattr(module.shutil, 'which', lambda name: None)
+    with pytest.raises(DriveTransferError, match='binary missing'):
+        module.ensure_rclone()
 
 
 @pytest.mark.parametrize('path',['../x','manifests/../../x','sessions/00/session.json','data/fundus.jpg','environment/rclone.conf','metrics/.env'])

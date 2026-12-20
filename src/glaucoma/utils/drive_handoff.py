@@ -4,6 +4,7 @@ Only ordinary run files and per-notebook session JSONs are used. No archives,
 remote deletion, training, prediction, or split generation is performed here.
 """
 from contextlib import contextmanager
+import base64
 import configparser
 import copy
 import hashlib
@@ -34,6 +35,24 @@ OWN_ROOTS = {
 
 class DriveTransferError(RuntimeError):
     """Sanitized operation failure; never includes rclone stdout/stderr or tokens."""
+
+
+def ensure_rclone(binary='rclone', install_if_missing=False):
+    """Prepare the CLI before predecessor retrieval; never authenticate or transfer."""
+    if shutil.which(binary):
+        return
+    if not install_if_missing or binary != 'rclone' or not shutil.which('apt-get'):
+        raise DriveTransferError('rclone binary missing. Install rclone or set RCLONE_BINARY to an attached executable.')
+    for arguments in (['apt-get', '-qq', 'update'], ['apt-get', '-qq', 'install', '-y', 'rclone']):
+        operation = ' '.join(arguments)
+        try:
+            result = subprocess.run(arguments, capture_output=True, text=True)
+        except OSError:
+            raise DriveTransferError(f'Install rclone failed: {operation} could not start.') from None
+        if result.returncode:
+            raise DriveTransferError(f'Install rclone failed: {operation}; exit={result.returncode}. No Drive transfer started.')
+    if not shutil.which(binary):
+        raise DriveTransferError('Install rclone finished but the binary is unavailable. Set RCLONE_BINARY explicitly.')
 
 
 def _id(value):
@@ -99,6 +118,9 @@ class RcloneTransport:
             else:
                 reader = self.secret_reader
             raw = reader(self.secret_name)
+            # Explicit encoding preserves INI newlines in single-line secret fields.
+            if raw.startswith('base64:'):
+                raw = base64.b64decode(raw[len('base64:'):].strip(), validate=True).decode('utf-8')
             parser = configparser.ConfigParser(interpolation=None)
             parser.read_string(raw)
             if not parser.has_section(self.remote) or parser.get(self.remote, 'type') != 'drive':
@@ -106,7 +128,7 @@ class RcloneTransport:
             if self.drive_folder_id is not None:
                 parser.set(self.remote, 'root_folder_id', self.drive_folder_id)
         except Exception:
-            raise DriveTransferError(f'Authenticate Drive failed: enable Kaggle Secret {self.secret_name} containing the preconfigured rclone INI (credentials suppressed).') from None
+            raise DriveTransferError(f'Authenticate Drive failed: check access and format of Kaggle Secret {self.secret_name}. Supply the full multiline rclone INI or base64: followed by its Base64 encoding; the selected remote must have type = drive (credentials suppressed).') from None
         with tempfile.TemporaryDirectory(prefix='glaucoma-rclone-') as temporary:
             os.chmod(temporary, 0o700)
             config = Path(temporary) / 'rclone.conf'
