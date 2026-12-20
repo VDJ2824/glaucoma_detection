@@ -169,6 +169,25 @@ def test_prepare_rclone_installation_requires_opt_in(monkeypatch):
         module.ensure_rclone()
 
 
+@pytest.mark.parametrize('notebook', [f'{i:02d}' for i in range(9)])
+def test_all_notebooks_prepare_drive_before_loading_predecessor(notebook):
+    import ast
+    path = next((ROOT / 'notebooks').glob(notebook + '_*.ipynb'))
+    book = json.loads(path.read_text())
+    startup = next(''.join(c['source']) for c in book['cells']
+                   if c['cell_type'] == 'code' and 'KAGGLE_REPO_REVISION =' in ''.join(c['source']))
+    assert startup.index('ensure_rclone(RCLONE_BINARY,') < startup.index('_kg_drive = start_notebook(')
+    tree = ast.parse(startup)
+    settings = {node.targets[0].id: node.value.value for node in tree.body
+                if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Constant)}
+    assert settings['RUN_KAGGLE_SETUP'] is False
+    assert settings['KAGGLE_RUN_NAME'] == 'acrima_chain_v1'
+    assert settings['KAGGLE_RCLONE_SECRET'] == 'RCLONE_CONFIG'
+    assert settings['KAGGLE_INSTALL_RCLONE'] is True
+    assert 'Stage status:' in ''.join(book['cells'][-1]['source'])
+
+
 @pytest.mark.parametrize('path',['../x','manifests/../../x','sessions/00/session.json','data/fundus.jpg','environment/rclone.conf','metrics/.env'])
 def test_unsafe_artifact_index_rejected(path):
     with pytest.raises(ValueError):_validate_index({path:'a'*64})
