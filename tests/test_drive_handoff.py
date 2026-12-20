@@ -133,6 +133,45 @@ def test_invalid_secret_is_sanitized(secret, monkeypatch):
     assert 'PRIVATE' not in str(caught.value)
 
 
+@pytest.mark.parametrize('prefix', ['', 'base64:'])
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_explicit_base64_secret_preserves_complete_ini(monkeypatch, prefix, wrapped):
+    import base64
+    import configparser
+    import glaucoma.utils.drive_handoff as module
+    monkeypatch.setattr(module.shutil, 'which', lambda name: '/fake/rclone')
+    original = '[gdrive]\ntype = drive\nclient_id = synthetic\ntoken = {"access_token":"PRIVATE"}\n'
+    value = base64.b64encode(original.encode()).decode()
+    if wrapped:
+        value = '\n'.join(value[i:i+20] for i in range(0, len(value), 20))
+    transport = RcloneTransport(secret_reader=lambda name: ' \n' + prefix + value + '\n ', secret_format='base64')
+    with transport._credentials() as path:
+        parsed = configparser.ConfigParser(interpolation=None)
+        parsed.read(path)
+        assert parsed['gdrive']['type'] == 'drive'
+        assert parsed['gdrive']['client_id'] == 'synthetic'
+        assert parsed['gdrive']['token'] == '{"access_token":"PRIVATE"}'
+    assert not path.exists()
+
+
+@pytest.mark.parametrize('failure', ['read', 'decode', 'parse'])
+def test_secret_errors_identify_operation_without_credentials(monkeypatch, failure):
+    import base64
+    import glaucoma.utils.drive_handoff as module
+    monkeypatch.setattr(module.shutil, 'which', lambda name: '/fake/rclone')
+    def reader(name):
+        if failure == 'read':
+            raise RuntimeError('PRIVATE')
+        if failure == 'decode':
+            return 'base64:PRIVATE!'
+        return 'base64:' + base64.b64encode(b'[gdrive] PRIVATE').decode()
+    transport = RcloneTransport(secret_reader=reader, secret_format='base64')
+    with pytest.raises(DriveTransferError, match=f'{failure.title()} Kaggle Secret') as caught:
+        with transport._credentials():
+            pytest.fail('Invalid secret accepted')
+    assert 'PRIVATE' not in str(caught.value)
+
+
 def test_prepare_rclone_existing_binary_does_not_install(monkeypatch):
     import glaucoma.utils.drive_handoff as module
     monkeypatch.setattr(module.shutil, 'which', lambda name: '/fake/' + name)

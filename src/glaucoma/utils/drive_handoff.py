@@ -98,7 +98,7 @@ def sha256_file(path):
 
 class RcloneTransport:
     """Ephemeral 0600 config outside Output; supported copy/check commands only."""
-    def __init__(self, drive_root=DEFAULT_DRIVE_ROOT, secret_name='RCLONE_CONFIG', binary='rclone', secret_reader=None, drive_folder_id=DEFAULT_DRIVE_FOLDER_ID):
+    def __init__(self, drive_root=DEFAULT_DRIVE_ROOT, secret_name='RCLONE_CONFIG', binary='rclone', secret_reader=None, drive_folder_id=DEFAULT_DRIVE_FOLDER_ID, secret_format='auto'):
         remote_run_path(drive_root, 'validate')
         self.remote = drive_root.split(':', 1)[0]
         self.secret_name, self.binary = secret_name, binary
@@ -106,6 +106,9 @@ class RcloneTransport:
             raise ValueError('Use the Google Drive folder ID, not its URL or a filesystem path')
         self.drive_folder_id = drive_folder_id
         self.secret_reader = secret_reader
+        if secret_format not in {'auto', 'base64', 'ini'}:
+            raise ValueError('secret_format must be auto, base64 or ini')
+        self.secret_format = secret_format
 
     @contextmanager
     def _credentials(self):
@@ -118,9 +121,17 @@ class RcloneTransport:
             else:
                 reader = self.secret_reader
             raw = reader(self.secret_name)
-            # Explicit encoding preserves INI newlines in single-line secret fields.
-            if raw.startswith('base64:'):
-                raw = base64.b64decode(raw[len('base64:'):].strip(), validate=True).decode('utf-8')
+        except Exception:
+            raise DriveTransferError(f'Read Kaggle Secret {self.secret_name} failed: enable this existing Secret for the current notebook in Add-ons > Secrets (credentials suppressed).') from None
+        try:
+            raw = raw.strip()
+            encoded = self.secret_format == 'base64' or (self.secret_format == 'auto' and raw.startswith('base64:'))
+            if encoded:
+                value = raw[len('base64:'):] if raw.startswith('base64:') else raw
+                raw = base64.b64decode(''.join(value.split()), validate=True).decode('utf-8-sig')
+        except Exception:
+            raise DriveTransferError(f'Decode Kaggle Secret {self.secret_name} failed: check access and format; expected Base64 encoding of the complete rclone.conf, optionally prefixed with base64: (credentials suppressed).') from None
+        try:
             parser = configparser.ConfigParser(interpolation=None)
             parser.read_string(raw)
             if not parser.has_section(self.remote) or parser.get(self.remote, 'type') != 'drive':
@@ -128,7 +139,7 @@ class RcloneTransport:
             if self.drive_folder_id is not None:
                 parser.set(self.remote, 'root_folder_id', self.drive_folder_id)
         except Exception:
-            raise DriveTransferError(f'Authenticate Drive failed: check access and format of Kaggle Secret {self.secret_name}. Supply the full multiline rclone INI or base64: followed by its Base64 encoding; the selected remote must have type = drive (credentials suppressed).') from None
+            raise DriveTransferError(f'Parse Kaggle Secret {self.secret_name} failed: check access and format; decoded configuration must contain [{self.remote}] with type = drive. Copy the complete rclone.conf, preserving its line breaks before encoding (credentials suppressed).') from None
         with tempfile.TemporaryDirectory(prefix='glaucoma-rclone-') as temporary:
             os.chmod(temporary, 0o700)
             config = Path(temporary) / 'rclone.conf'
@@ -461,13 +472,13 @@ def _bind_manifest(cfg, remote, notebook):
 def start_notebook(notebook, namespace, *, repo_dir, dataset_root, run_name='acrima_chain_v1',
                    drive_root=DEFAULT_DRIVE_ROOT, secret_name='RCLONE_CONFIG', rclone_binary='rclone',
                    drive_folder_id=DEFAULT_DRIVE_FOLDER_ID,
-                   artifact_root=DEFAULT_LOCAL_ROOT, transport=None):
+                   artifact_root=DEFAULT_LOCAL_ROOT, transport=None, secret_format='auto'):
     """00 starts fresh; 01–08 read only their exact predecessor's config."""
     _id(notebook); _run_name(run_name)
     repo, images = Path(repo_dir).resolve(), Path(dataset_root).resolve()
     if not images.is_dir():
         raise FileNotFoundError(f'Attach the read-only ACRIMA images: {images}')
-    transport = transport or RcloneTransport(drive_root, secret_name, rclone_binary, drive_folder_id=drive_folder_id)
+    transport = transport or RcloneTransport(drive_root, secret_name, rclone_binary, drive_folder_id=drive_folder_id, secret_format=secret_format)
     remote = remote_run_path(drive_root, run_name)
     run = Path(artifact_root).resolve() / 'runs' / run_name
     run.parent.mkdir(parents=True, exist_ok=True)
