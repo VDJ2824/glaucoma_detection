@@ -16,8 +16,8 @@ def code_cells():
     return [''.join(c['source']) for c in json.loads(NOTEBOOK.read_text())['cells'] if c['cell_type']=='code']
 
 
-@pytest.mark.parametrize('kaggle,colab,expected',[(True,True,'kaggle'),(True,False,'kaggle'),(False,True,'colab'),(False,False,'local')])
-def test_platform_detection_prioritizes_kaggle(kaggle,colab,expected,monkeypatch):
+@pytest.mark.parametrize('kaggle,colab,expected',[(True,True,'kaggle'),(True,False,'kaggle'),(False,True,'local'),(False,False,'local')])
+def test_hosted_setup_uses_kaggle_and_ignores_colab_markers(kaggle,colab,expected,monkeypatch):
     for name in ('KAGGLE_KERNEL_RUN_TYPE','KAGGLE_URL_BASE','COLAB_RELEASE_TAG'):
         monkeypatch.delenv(name,raising=False)
     class PlatformPath(type(Path())):
@@ -30,10 +30,8 @@ def test_platform_detection_prioritizes_kaggle(kaggle,colab,expected,monkeypatch
     exec(source,namespace)
     assert namespace['PLATFORM']==expected
     if expected=='kaggle':
-        assert str(namespace['REPO_ROOT']).startswith('/kaggle/working')
+        assert str(namespace['REPO_ROOT']).startswith('/tmp')
         assert '/content/drive' not in str(namespace['SESSION_FILE'])
-    elif expected=='colab':
-        assert str(namespace['SESSION_FILE']).startswith('/content/drive')
     else:
         assert str(namespace['SESSION_FILE']).startswith(str(namespace['REPO_ROOT']))
     for flag in ('RUN_CLOUD_SETUP','CLONE_REPOSITORY','INSTALL_DEPENDENCIES','RELOCATE_FROZEN_SESSION',

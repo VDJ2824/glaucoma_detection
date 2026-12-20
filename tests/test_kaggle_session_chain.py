@@ -1,114 +1,164 @@
-"""Manual JSON handoff; no authenticated API or dataset mutation in notebooks."""
-import ast
-import base64
-import re
-import sys
-import types
+"""Drive handoff ordering using ordinary files in a mocked private remote."""
 import copy
 import json
-import shutil
-import subprocess
 from pathlib import Path
+import shutil
 import pytest
-from test_kaggle_notebook_startup import make_setup, attach_session, ROOT
+from glaucoma.utils.drive_handoff import (
+    DriveTransferError, start_notebook, session_relative, retry_handoff, DriveRun,
+)
+from glaucoma.utils.notebook_runtime import configure_workspace
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_nine_downloads_and_manual_00_01_02_chain(tmp_path, monkeypatch):
-    ns, artifacts, images = make_setup('01', tmp_path, monkeypatch)
-    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
-    from glaucoma.utils.notebook_runtime import configure_workspace
-    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
-    run = artifacts/'runs/development'
-    mount = tmp_path/'input/datasets/varimadudeja/acrima-project-data'
-    inner = mount/'acrima-project-data'
-    (inner/'database').mkdir(parents=True)
-    (inner/'database/original.jpg').write_bytes(b'unchanged original')
-    links = []
-    display_module = types.ModuleType('IPython.display')
-    display_module.HTML = lambda source: types.SimpleNamespace(data=source)
-    display_module.display = lambda link: links.append(link.data)
-    monkeypatch.setitem(sys.modules, 'IPython', types.ModuleType('IPython'))
-    monkeypatch.setitem(sys.modules, 'IPython.display', display_module)
-    evidence = {'required': {'cell'}, 'executed': {'cell'}, 'failed': set()}
-    for i in range(9):
-        notebook = f'{i:02d}'
-        if i:
-            predecessor = ns['_session_resolve'](run, notebook)
-            assert predecessor.is_relative_to(mount)
-            cfg = json.loads(predecessor.read_text())
-            assert cfg['kaggle_handoff']['notebook'] == f'{i-1:02d}'
-        result = ns['_session_finish'](notebook, cfg, run, evidence)
-        source = Path(result['path'])
-        assert source.is_relative_to(run) and source.name == f'development_{notebook}_session.json'
-        assert 'download=' in links[-1] and 'data:application/json;base64,' in links[-1]
-        encoded = re.search(r'base64,([^"]+)', links[-1]).group(1)
-        assert base64.b64decode(encoded) == source.read_bytes()
-        record = json.loads(source.read_text())['kaggle_handoff']
-        assert record['notebook'] == notebook and record['status'] == 'saved'
-        if i in (7, 8):
-            assert record['stage_status'] == 'scaffold'
-        # Simulate the user's manual upload; this is never performed by the helper.
-        target = inner/'sessions'/source.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        assert not target.exists()
-        shutil.copy2(source, target)
-    assert len(list((inner/'sessions').glob('*.json'))) == 9
-    assert (inner/'database/original.jpg').read_bytes() == b'unchanged original'
-    assert len(links) == 9
+class FakeDrive:
+    def __init__(self, root):
+        self.root = Path(root); self.root.mkdir(parents=True)
+        self.calls = []; self.fail = set()
+    def path(self, value):
+        text = str(value)
+        return self.root / text.split(':', 1)[1] if text.startswith('gdrive:') else Path(value)
+    def list_training_files(self, remote):
+        root=self.path(remote)
+        return sorted(str(p.relative_to(root)) for folder in ('checkpoints','histories','metrics') for p in (root/folder).rglob('*') if p.is_file())
+    def copy(self, source, destination, files, operation='copy'):
+        files = list(files); self.calls.append((operation, files))
+        if operation in self.fail:
+            raise DriveTransferError(f'{operation}: synthetic network failure')
+        for name in files:
+            src, dst = self.path(source)/name, self.path(destination)/name
+            if src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True); shutil.copy2(src, dst)
+    def check(self, source, destination, files, operation='check'):
+        files = list(files); self.calls.append((operation, files))
+        if operation in self.fail:
+            raise DriveTransferError(f'{operation}: synthetic network failure')
+        for name in files:
+            src, dst = self.path(source)/name, self.path(destination)/name
+            if not src.is_file() or not dst.is_file() or src.read_bytes() != dst.read_bytes():
+                raise DriveTransferError(f'{operation}: file missing or different: {name}')
 
 
-def test_missing_predecessor_does_not_use_working_session(tmp_path, monkeypatch):
-    ns, artifacts, images = make_setup('02', tmp_path, monkeypatch)
-    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
-    from glaucoma.utils.notebook_runtime import configure_workspace
-    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
-    attach_session(ns, cfg, '00')
-    # Even a valid local predecessor is not an input Dataset session.
-    local = artifacts/'runs/development/sessions/development_01_session.json'
-    local.parent.mkdir(parents=True)
-    saved = copy.deepcopy(cfg)
-    saved['kaggle_handoff'] = {'run_name':'development', 'notebook':'01', 'status':'saved'}
-    local.write_text(json.dumps(saved))
-    with pytest.raises(FileNotFoundError, match='development_01_session.json'):
-        ns['_session_resolve'](artifacts/'runs/development', '02')
+@pytest.fixture
+def drive_case(tmp_path, monkeypatch):
+    images=tmp_path/'input/database'; images.mkdir(parents=True)
+    transport=FakeDrive(tmp_path/'remote')
+    # Keep test environment changes isolated, including initially absent keys.
+    for key in ('PROJECT_REPO','GLAUCOMA_SESSION'):
+        monkeypatch.setenv(key,'')
+    def start(notebook, namespace=None, artifact_root=None):
+        return start_notebook(notebook, namespace or {}, repo_dir=ROOT, dataset_root=images,
+            run_name='acrima_chain_v1', artifact_root=artifact_root or tmp_path/'working', transport=transport)
+    return start, transport, images
 
 
-def test_conflicting_or_wrong_producer_input_rejected(tmp_path, monkeypatch):
-    ns, artifacts, images = make_setup('02', tmp_path, monkeypatch)
-    ns['KAGGLE_INPUT_ROOT'] = str(tmp_path/'input')
-    from glaucoma.utils.notebook_runtime import configure_workspace
-    cfg = configure_workspace(ROOT/'configs/project.yaml', images, artifacts, 'development')
-    canonical = attach_session(ns, cfg, '01')
-    flat = canonical.parents[2]/'development_01_session.json'
-    data = json.loads(canonical.read_text()); data['seed'] = 123
-    flat.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match='Conflicting predecessor'):
-        ns['_session_resolve'](artifacts/'runs/development', '02')
-    canonical.unlink()
-    data['kaggle_handoff']['notebook'] = '00'
-    flat.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match='Invalid predecessor/session for notebook 01'):
-        ns['_session_resolve'](artifacts/'runs/development', '02')
+def test_00_fresh_and_exact_00_01_02_chain(drive_case):
+    start, remote, _ = drive_case
+    context=start('00')
+    assert remote.calls==[] and 'drive_handoff' not in context.cfg
+    context.finish({'cfg':context.cfg})
+    original00=remote.path(context.remote+'/sessions/00/session.json').read_bytes()
+    first=start('01')
+    assert first.cfg['drive_handoff']['notebook']=='00'
+    first.finish({'cfg':first.cfg})
+    second=start('02')
+    assert second.cfg['drive_handoff']['notebook']=='01'
+    assert remote.path(context.remote+'/sessions/00/session.json').read_bytes()==original00
+    # 00 always ignores even its own existing published config.
+    fresh=start('00')
+    assert 'drive_handoff' not in fresh.cfg
 
 
-def test_notebooks_preserve_workflow_and_have_no_session_network_code():
-    names = set()
-    for path in sorted((ROOT/'notebooks').glob('0*.ipynb')):
-        before = json.loads(subprocess.check_output(['git','show',f'HEAD:{path.relative_to(ROOT)}'], cwd=ROOT, text=True))
-        after = json.loads(path.read_text())
-        assert len(before['cells']) == len(after['cells'])
-        start = next(i for i,c in enumerate(before['cells']) if c['cell_type']=='code')
-        for i, (a,b) in enumerate(zip(before['cells'],after['cells'])):
-            if i in (start,len(before['cells'])-1):
-                assert {k:v for k,v in a.items() if k!='source'} == {k:v for k,v in b.items() if k!='source'}
-            else:
-                assert a == b, (path.name,i)
-        text = ''.join(after['cells'][start]['source'])
-        prefix = text[:text.index('if _IS_KAGGLE and RUN_KAGGLE_SETUP:')]
-        for forbidden in ('kaggle_secrets','kagglesdk','_session_publish','_session_retry','_session_api','dataset_download'):
-            assert forbidden not in prefix
-        tree = ast.parse(prefix)
-        checkout = next(node.value.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='KAGGLE_REPO_DIR' for t in node.targets))
-        assert checkout == '/tmp/glaucoma_detection'
-        names.add(next(node.value.value for node in tree.body if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='KAGGLE_RUN_NAME' for t in node.targets)))
-    assert names == {'acrima_chain_v1'}
+def test_01_requires_00_and_02_requires_01_even_if_00_available(drive_case):
+    start, remote, _=drive_case
+    with pytest.raises(DriveTransferError,match=r'gdrive:artifacts/runs/acrima_chain_v1/sessions/00/session.json; notebook 00'):
+        start('01')
+    first=start('00');first.finish({'cfg':first.cfg})
+    with pytest.raises(DriveTransferError,match=r'sessions/01/session.json; notebook 01'):
+        start('02')
+
+
+@pytest.mark.parametrize('failure', ['upload artifacts', 'verify uploaded artifacts'])
+def test_failed_artifact_transfer_does_not_publish_session_retry_reuses_local(drive_case,monkeypatch,failure):
+    start, remote, _=drive_case
+    first=start('00');first.finish({'cfg':first.cfg})
+    second=start('01');second.finish({'cfg':second.cfg})
+    context=start('02')
+    frozen=Path(context.cfg['metadata']['output']);frozen.write_bytes(b'original frozen CSV bytes\r\n')
+    context.evidence={'required':{'a'},'executed':{'a'},'failed':set()}
+    remote.fail.add(failure)
+    with pytest.raises(DriveTransferError,match=failure):
+        context.finish({'cfg':context.cfg,'RUN_PREPARATION':True,'metadata':object()})
+    assert not remote.path(context.remote+'/sessions/02/session.json').exists()
+    pending=context.run/'sessions/02/session.json'
+    assert json.loads(pending.read_text())['drive_handoff']['transfer']=='pending'
+    from glaucoma.data import loading
+    monkeypatch.setattr(loading,'prepare_dataset',lambda *a,**k:pytest.fail('Retry must not repeat preparation'))
+    remote.fail.clear()
+    result=retry_handoff('02',artifact_root=context.run.parent.parent,repo_dir=ROOT,transport=remote)
+    assert result['drive_handoff']['transfer']=='verified'
+    assert result['drive_handoff']['stage_status']=='complete'
+    assert remote.path(context.remote+'/manifests/acrima_metadata.csv').read_bytes()==frozen.read_bytes()
+    operations=[x[0] for x in remote.calls]
+    assert operations.index('upload artifacts') < operations.index('publish session')
+
+
+def test_skipped_work_and_scaffolds_are_not_marked_complete(drive_case):
+    start, remote, _=drive_case
+    context=start('00');context.finish({'cfg':context.cfg})
+    context=start('01');context.finish({'cfg':context.cfg})
+    context=start('02');result=context.finish({'cfg':context.cfg})
+    assert result['drive_handoff']['stage_status']=='skipped'
+    with pytest.raises(FileNotFoundError,match='Notebook 02'):
+        start('03')
+    # No scientific processing is implemented for 07/08; publish honest scaffolds.
+    for nb in ('07','08'):
+        later=DriveRun(nb,context.run_name,ROOT,copy.deepcopy(context.cfg),remote,context.remote)
+        saved=later.finish({'cfg':later.cfg})
+        assert saved['drive_handoff']['stage_status']=='scaffold'
+        assert remote.path(later.remote+'/'+session_relative(nb)).is_file()
+
+
+def test_restore_conflicts_and_missing_artifacts_do_not_overwrite(drive_case,tmp_path):
+    start, remote, _=drive_case
+    context=start('00')
+    file=Path(context.cfg['artifacts']['environment'])/'tensorflow.json';file.write_text('{}')
+    context.finish({'cfg':context.cfg})
+    other=tmp_path/'fresh'
+    conflict=other/'runs/acrima_chain_v1/environment/tensorflow.json';conflict.parent.mkdir(parents=True);conflict.write_text('local work')
+    with pytest.raises(FileExistsError,match='Local artifact conflict'):
+        start('01',artifact_root=other)
+    assert conflict.read_text()=='local work'
+    remote.path(context.remote+'/environment/tensorflow.json').unlink()
+    with pytest.raises(DriveTransferError,match='verify restored run artifacts'):
+        start('01',artifact_root=tmp_path/'another')
+
+
+def test_session_publish_failure_can_retry_without_work(drive_case):
+    start,remote,_=drive_case
+    context=start('00');remote.fail.add('publish session')
+    with pytest.raises(DriveTransferError,match='publish session'):
+        context.finish({'cfg':context.cfg})
+    assert (context.run/'sessions/00/session.json').is_file()
+    remote.fail.clear()
+    context.retry()
+    assert remote.path(context.remote+'/sessions/00/session.json').is_file()
+
+
+def test_03_keeps_prior_model_files_but_config_still_comes_from_02(drive_case,tmp_path):
+    start,remote,_=drive_case
+    context=start('00');context.finish({'cfg':context.cfg})
+    context=start('01');context.finish({'cfg':context.cfg})
+    context=start('02');Path(context.cfg['metadata']['output']).write_bytes(b'original CSV')
+    context.evidence={'required':set(),'executed':set(),'failed':set()}
+    context.finish({'cfg':context.cfg,'RUN_PREPARATION':True,'metadata':object()})
+    older=remote.path(context.remote+'/checkpoints/core/mobilenet_v2/stage1/best.keras')
+    older.parent.mkdir(parents=True,exist_ok=True);older.write_bytes(b'earlier model artifact')
+    # This file is not in session 02, but is ordinary earlier work in this run.
+    fresh=start('03',artifact_root=tmp_path/'new-training-runtime')
+    assert fresh.cfg['drive_handoff']['notebook']=='02'
+    assert (fresh.run/'checkpoints/core/mobilenet_v2/stage1/best.keras').read_bytes()==older.read_bytes()
+    # Never promote the partial artifact to scientific training completion.
+    result=fresh.finish({'cfg':fresh.cfg})
+    assert result['drive_handoff']['stage_status']=='skipped'
