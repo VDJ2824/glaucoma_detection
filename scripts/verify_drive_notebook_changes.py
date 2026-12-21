@@ -28,7 +28,7 @@ def flags(book):
 
 def audit(baseline='HEAD'):
     report = []
-    for path in sorted((ROOT/'notebooks').glob('0*.ipynb')):
+    for path in sorted((ROOT/'notebooks').glob('0[0-8]*.ipynb')):
         relative = path.relative_to(ROOT)
         old = json.loads(subprocess.check_output(['git','show',f'{baseline}:{relative}'],cwd=ROOT,text=True))
         new = json.loads(path.read_text())

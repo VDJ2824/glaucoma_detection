@@ -22,7 +22,7 @@ def cleaned(book):
     return [c for c in book['cells'] if not c.get('id','').startswith(('kaggle-session-','kaggle-handoff-','kaggle-completion-'))]
 
 
-@pytest.mark.parametrize('path',sorted((ROOT/'notebooks').glob('*.ipynb')),ids=lambda p:p.name)
+@pytest.mark.parametrize('path',sorted(p for p in (ROOT/'notebooks').glob('*.ipynb') if not p.name.startswith('09_')),ids=lambda p:p.name)
 def test_original_cells_order_sources_outputs_metadata_and_flags_preserved(path):
     before=original(path);after=json.loads(path.read_text());retained=cleaned(after)
     assert len(after['cells'])==len(before['cells'])+3

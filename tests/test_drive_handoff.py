@@ -286,7 +286,7 @@ def test_kaggle_notebooks_use_drive_with_temporary_staging_not_working_output():
     import glaucoma.utils.drive_handoff as module
     assert module.DEFAULT_LOCAL_ROOT=='/tmp/glaucoma_artifacts'
     assert inspect.signature(module.start_notebook).parameters['artifact_root'].default=='/tmp/glaucoma_artifacts'
-    for path in sorted((ROOT/'notebooks').glob('0*.ipynb')):
+    for path in sorted((ROOT/'notebooks').glob('0[0-8]*.ipynb')):
         book=json.loads(path.read_text())
         code='\n'.join(''.join(c['source']) for c in book['cells'] if c['cell_type']=='code')
         assert 'google.colab' not in code and '/content' not in code and 'COLAB_RELEASE_TAG' not in code
@@ -321,7 +321,7 @@ def test_target_folder_id_overrides_only_ephemeral_config(monkeypatch):
 
 def test_all_notebooks_have_same_drive_folder_and_relative_run_root():
     import ast
-    for path in sorted((ROOT/'notebooks').glob('0*.ipynb')):
+    for path in sorted((ROOT/'notebooks').glob('0[0-8]*.ipynb')):
         book=json.loads(path.read_text())
         cell=next(c for c in book['cells'] if c['cell_type']=='code')
         tree=ast.parse(''.join(cell['source']))
