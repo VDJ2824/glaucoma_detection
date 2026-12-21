@@ -1,0 +1,78 @@
+# Notebook 10 — one RIM-ONE DL U-Net baseline
+
+This is a separate segmentation experiment under the existing private `gdrive:artifacts/runs/rimone_seg_v1/` run, not an ACRIMA model or ensemble member. [Notebook 10](../notebooks/10_unet_segmentation.ipynb) uses the current Base64 `RCLONE_CONFIG` transport and pinned checkout pattern. It never calls the 00–08 session-chain entry point. Notebook 09 and all classifier, ensemble, Grad-CAM and website code are unchanged. No measured retinal-model performance is supplied; actual training and final evaluation remain for your Kaggle run.
+
+## Original references, exclusions and frozen assignments
+
+Restore `sessions/09/session.json` and its two exact declared artifacts with copy/check and SHA-256 verification. The helper stages them under `/tmp/glaucoma_artifacts/runs/rimone_seg_v1/` without changing their bytes and rebinds relative image/mask paths to the current `rim-one-dl-research` attachment. It does not trust old absolute roots in JSON. Missing, conflicting or altered files stop processing.
+
+Enable `ACCEPT_REFERENCE_EXCLUSIONS=True` only after reviewing this predefined rule: exclude exactly `r2_Im347`, `r2_Im357`, `r2_Im422`, `r2_Im427` (official train) and `r2_Im319` (official test), each for “cup is not contained in full disc”. The masks are neither repaired nor relabeled. The original 09 manifest remains 311 train/174 test; the separate exclusion log records these five IDs/reasons. Unexpected IDs, reasons or coverage stop rather than silently expanding the policy. Valid coverage must be 307 official training references and 173 official test references.
+
+Seed 42 and `validation_fraction=0.15` split **only those 307 training images** into **260 train and 47 validation**. The saved assignments retain the original `official_split` and dataset-relative paths. Test IDs never move. An optional CSV containing `image_id,patient_id` is used only with `PATIENT_IDS_VERIFIED=True`; it must cover every included image. GroupShuffleSplit then separates verified patients, checks for overlap with official test, and reports the realized counts. No patient IDs are inferred. Without such annotations, this is explicitly image-level validation with unknown patient independence.
+
+## Explainable baseline settings
+
+- Default input: 512×512 RGB, one normalization to [0,1]; lower batch size from 4 if needed. Dimensions must be multiples of 8. Config changes require a new `EXPERIMENT_NAME`.
+- Geometry: resize with preserved aspect ratio and zero padding. Integer reference classes use nearest-neighbor interpolation. Save original/resized dimensions and top/left offsets. Train/validation transforms are recorded before fitting; test transforms are recorded only during final evaluation.
+- Classes: 0 background, 1 optic rim = full disc minus cup, 2 cup. Predicted full disc is rim OR cup. Reference masks must remain binary, aligned, nonempty and contained when loaded; reference vCDR is rechecked against the original manifest.
+- Augmentation: seeded horizontal flip probability 0.5 and rotation ±10°, identically applied to training images/classes. RGB interpolation is linear, class interpolation nearest; background padding is zero. Validation/test never augment. Finite datasets retain the final partial batch.
+- U-Net: encoder channels 16/32/64, bottleneck 128, symmetric upsampling with skip connections; each block has two 3×3 ReLU convolutions. Final 1×1 convolution gives three-class softmax. No pretrained encoder or weight download.
+- Loss: mean sparse categorical cross-entropy over pixels plus one minus mean soft Dice for rim and cup, averaged per image. Adam starts at 0.001; full run maximum 50 epochs.
+- Selection: maximize validation mean of hard-argmax full-disc Dice and cup Dice, equally weighted per image in the padded network grid. First best epoch wins. Early stopping patience 8; learning rate halves after 3 non-improving validation epochs, minimum 1e-6. Selection uses no test pixels. Loss/metrics are registered for [Keras serialization](https://www.tensorflow.org/guide/keras/serialization_and_saving).
+- Prediction rule: fixed argmax; no class threshold search or postprocessing/component filtering. Remove padding, restore classes with nearest-neighbor resizing, and evaluate in original coordinates. Validation checkpoint scores and final original-coordinate scores need not match.
+
+## Kaggle sequence and flags
+
+Enable the existing `RCLONE_CONFIG` Secret checkbox for Notebook 10 and attach the same authorized extracted research folders. Leave `RIMONE_IMAGE_ROOT=None` and `RIMONE_MASK_ROOT=None` for your named attachment, or set both explicit paths. Keep `KAGGLE_RUN_NAME='rimone_seg_v1'`, `EXPERIMENT_NAME='unet_v1'`, the notebook's reviewed pinned revision and configured Drive folder. The code prepares a missing rclone only when a transfer is requested. Use the runtime's working TensorFlow; the implementation was tested locally with TensorFlow 2.20.0. Kaggle/Python 3.13 with 2.21 uses the same public APIs, but no live 2.21/Kaggle run was performed during implementation.
+
+Run notebook sections in numerical order. Every scientific/restore/save flag defaults False.
+
+| Stage | Enable | Keep disabled | Cells/sections to run |
+|---|---|---|---|
+| Restore and prepare | `RUN_KAGGLE_SETUP`, `RESTORE_SESSION09`, `ACCEPT_REFERENCE_EXCLUSIONS`, `PREPARE_EXPERIMENT` | Both training flags, `RUN_FINAL_TEST`, `PUBLISH_TO_DRIVE` | 1 settings → 2 checkout → 3 restore → 4 freeze; read 5 model explanation |
+| Smoke | Above plus `RUN_SMOKE_TEST`, optionally `SHOW_PRIVATE_OVERLAYS` | `RUN_FULL_TRAINING`, `RUN_FINAL_TEST` | Through 6 smoke; inspect target result and training contours |
+| Full training, same kernel | `RUN_FULL_TRAINING`, optionally `SHOW_HISTORY` | Set `RUN_SMOKE_TEST=False`; keep `RUN_FINAL_TEST=False` | Run 7 full training → 8 history. Do not rerun a completed fitting cell |
+| Final evaluation, same kernel | `RUN_FINAL_TEST`, optionally `SHOW_PRIVATE_OVERLAYS` | Both training flags | 9 final test; inspect reported coverage and denominator |
+| Drive save/retry | `PUBLISH_TO_DRIVE` | Training/evaluation need not be enabled | Only 10 final save; reuse existing local artifacts |
+| Fresh-kernel evaluation/review | `RUN_KAGGLE_SETUP`, `RESTORE_SESSION09`, `RESTORE_TRAINED_RUN`, `ACCEPT_REFERENCE_EXCLUSIONS`; optionally `RUN_FINAL_TEST` if not already evaluated | Both training flags, `PREPARE_EXPERIMENT` | 1–3 restore → skip fitting → 9 optional final test → 10 save |
+
+The smoke experiment selects six seeded valid training images (configurable 4–8), disables augmentation, and attempts up to 100 epochs. It then measures Dice on those training examples with the final smoke weights. `overfit_target_met` reports whether mean disc/cup Dice reached 0.90; reaching the epoch limit is not treated as passing. Review contours and loss before proceeding if the target is missed. Running both training flags together refuses the full run if that current smoke attempt did not pass. Smoke histories/model/transform records use `unet_v1_smoke` paths and never replace the full model or enter its Drive handoff. An old smoke directory is also protected against overwrite; use a new experiment name for another attempt.
+
+Locally, use the existing research dependencies, set both explicit image/mask roots, keep `RUN_KAGGLE_SETUP=False`, and use the original local Notebook 09 run artifacts under `LOCAL_ARTIFACT_ROOT/runs/rimone_seg_v1`. Leave Drive restore/publish flags False when Kaggle Secrets/cloud access is unavailable. All fitting/evaluation remains separately opt-in.
+
+## Artifacts and run protection
+
+For `unet_v1`, the run contains:
+
+```text
+manifests/rimone_segmentation.csv                    original 09 CSV, unchanged
+metrics/rimone_segmentation_validation.json          original 09 report, unchanged
+sessions/09/session.json                             original verified source
+manifests/unet_v1/assignments.csv                     exact train/validation/test assignments
+manifests/unet_v1/excluded.csv                        five fixed exclusions
+manifests/unet_v1/transforms.csv                      accessed training/validation transforms
+environment/unet_v1/config.json                     model/loss/data policy and settings
+checkpoints/segmentation/unet_v1/best.keras           validation-selected model
+histories/unet_v1/{epochs.csv,history.json}           measured histories
+metrics/unet_v1/training.json                        selected epoch/hash, TF/Keras versions/status
+metrics/unet_v1/{test_per_image.csv,test.json}        optional final metrics and test transforms
+sessions/10/session.json                             verified standalone handoff, predecessor 09
+```
+
+Any existing fitting directory/history/state blocks a new fit, including failed/partial attempts. Identical preparation is idempotent; changed settings/splits fail. Use a new experiment name for a new model. Checkpoint hashes, source-session/manifest hashes, config and exact assignment hashes bind selection and evaluation. Restoring completed training checks recorded artifact hashes; final evaluation reloads `best.keras` and verifies input/head shape. There is no implicit training resume. If training is interrupted, preserve the incomplete run for review and explicitly choose a new experiment name rather than overwrite it.
+
+The final cell uses a fixed allowlist, uploads/checks artifacts first, rechecks local hashes, and publishes/verifies/read-backs session 10 last. It includes model weights, JSON/CSV records and original derived 09 tables only; raw images, reference PNG/TXT masks, archives, smoke weights and overlays are excluded. Remote copy never deletes files. A completed remote experiment cannot be downgraded or overwritten by a different set of files under the same experiment name; restore it or choose a new name. Fresh kernels should restore a previous training handoff to avoid needless fitting. Session status distinguishes `prepared`, `training_incomplete`, `trained` and `test_evaluated`, with separate training-attempted/completed and test-evaluated fields.
+
+A failed transfer can be retried by rerunning only section 10. It never calls fitting or evaluation. This requires the same original local files to survive; `/tmp` is ephemeral. A previously published session may remain after a failed multi-file copy; recorded hashes prevent mismatched files being silently accepted. No multi-file atomic Drive transaction is claimed.
+
+## Final metrics and limitations
+
+Each of the 173 included official test images gets full-disc Dice, cup Dice, reference/predicted vCDR, vCDR absolute error, empty/unusable flags, and its recorded inverse transform. Dice is averaged over all included images; empty predictions against a nonempty reference score zero. vCDR uses inclusive vertical bounding-box heights in original coordinates. Empty/unusable predictions have no predicted vCDR or absolute error. Aggregate JSON reports their counts, **vCDR MAE denominator**, and `null` MAE if no usable predictions exist; unusable cases are never silently discarded from coverage. The excluded official test reference is separately disclosed, so coverage is always reported as **173/174**, not a complete official-test benchmark.
+
+Per-image data and overlays remain private. Test overlays are post-hoc only and require recorded final evaluation first. In a restored, already evaluated run, set both `SHOW_PRIVATE_OVERLAYS=True` and `SHOW_TEST_OVERLAYS=True` to review them without rerunning evaluation. Final evaluation refuses an existing result, preventing accidental reruns/overwrites; review saved outputs instead. This is one single-dataset baseline with an explicitly filtered reference set and potentially image-level validation. It provides neither clinical validation nor evidence that a geometric vCDR estimate is diagnostic. No actual retinal-model metrics or successful real-data smoke convergence were fabricated.
+
+## Development verification
+
+Synthetic checks exercise class conversion, paired augmentation, nearest-neighbor masks, inverse geometry/vCDR, exact exclusions, deterministic split/test isolation, verified patient grouping, finite partial batches, validation augmentation guards, U-Net gradients/loss/metric serialization, fitting/checkpoint save/reload, smoke/full artifact separation, completed-run protection, original-coordinate test coverage/empty counts/MAE denominator, verified handoff restore and failed-upload retry. Synthetic TensorFlow updates and tiny fitting cycles are functional tests, not measured research performance. No real retinal training/evaluation or live Kaggle/Drive writes were performed during implementation.
+
+A read-only live check of the configured private Drive on 21 December 2026 successfully restored and checksum/hash-verified the actual session 09 and its two declared metadata files. The original manifest had 485 rows and exactly the five expected exclusions; the fixed image-level split produced 260 train, 47 validation and 173 test assignments. The check used temporary local staging, fetched no raw images/masks, and made no remote writes. The local full suite passed 291 tests. Kaggle execution, real-data smoke convergence, baseline training and held-out segmentation performance remain unverified until explicitly run by the researcher.

@@ -243,3 +243,5 @@ Training, ImageNet loading and held-out test inference all require explicit opt-
 ## Independent RIM-ONE DL segmentation preparation
 
 [Notebook 09](notebooks/09_rimone_segmentation_data.ipynb) prepares a separate `rimone_seg_v1` experiment using official hospital-based splits, exact disc/cup PNG pairing, reference-mask validation and ground-truth vCDR. It supports Kaggle and extracted local folders; optional private Drive saving includes derived metadata only. It requires no ACRIMA session and performs no training. See [exact settings, verified release findings and limitations](docs/rimone_segmentation.md).
+
+[Notebook 10 — U-Net segmentation](notebooks/10_unet_segmentation.ipynb) restores the independent RIM-ONE handoff, explicitly logs the five reference exclusions, freezes training/validation assignments and provides opt-in smoke training, full baseline training, original-coordinate test evaluation and verified private Drive persistence. See [execution flags, cell order, metrics and limitations](docs/unet_segmentation.md). Real segmentation training/results remain pending.
