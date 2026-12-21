@@ -21,6 +21,26 @@ class PairingError(ValueError):
         super().__init__('Invalid RIM-ONE pairing: ' + '; '.join(issues[:8]))
 
 
+def resolve_input_roots(image_root=None, mask_root=None, *, kaggle=False, input_root='/kaggle/input'):
+    """Resolve only the named research attachment; explicit roots take precedence."""
+    if not kaggle:
+        if image_root is None or mask_root is None:
+            raise ValueError('Local execution requires explicit RIMONE_IMAGE_ROOT and RIMONE_MASK_ROOT.')
+        return Path(image_root).expanduser().resolve(), Path(mask_root).expanduser().resolve()
+    base = Path(input_root).resolve()
+    if image_root is None or mask_root is None:
+        matches = sorted(p for p in base.rglob('rim-one-dl-research')
+                         if (p / 'images').is_dir() and (p / 'annotations').is_dir())
+        if len(matches) != 1:
+            raise ValueError(f'Expected one rim-one-dl-research attachment with images/ and annotations/ under {base}; found {len(matches)}. Set both explicit RIMONE roots to disambiguate.')
+        image_root = matches[0] / 'images' if image_root is None else image_root
+        mask_root = matches[0] / 'annotations' if mask_root is None else mask_root
+    images, masks = (Path(p).expanduser().resolve() for p in (image_root, mask_root))
+    if not all(p.is_relative_to(base) for p in (images, masks)):
+        raise ValueError(f'Kaggle reference data must remain under {base}.')
+    return images, masks
+
+
 def resolve_layout(image_root, mask_root, variant='partitioned_by_hospital'):
     """Select exactly one official variant, accepting an extracted wrapper folder."""
     if variant not in VARIANTS:
