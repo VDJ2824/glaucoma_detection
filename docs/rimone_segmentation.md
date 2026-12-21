@@ -18,7 +18,7 @@ These measurements are specific to the local archives. Uploaded or differently r
 
 ## Exact first-cell settings: Kaggle
 
-Attach **extracted** authorized image/mask folders using Add Input. Set these settings in the first code cell (replace both placeholders with the actual attachment paths):
+Attach **extracted** authorized image/mask folders using Add Input. Set these settings in the first code cell. For your `rim-one-dl-research` attachment, leave roots as `None` to resolve its actual mount automatically:
 
 ```python
 RUN_KAGGLE_SETUP = True
@@ -28,8 +28,8 @@ SAVE_TO_DRIVE = True
 SHOW_TRAINING_EXAMPLES = True  # only in a private notebook
 KAGGLE_INSTALL_RCLONE = True
 KAGGLE_RUN_NAME = 'rimone_seg_v1'
-RIMONE_IMAGE_ROOT = '/kaggle/input/YOUR_RIMONE_INPUT/RIM-ONE_DL_images'
-RIMONE_MASK_ROOT = '/kaggle/input/YOUR_RIMONE_INPUT/RIM-ONE_DL_reference_segmentations'
+RIMONE_IMAGE_ROOT = None  # find images/ in the named research attachment
+RIMONE_MASK_ROOT = None  # find annotations/ in the same attachment
 SPLIT_VARIANT = 'partitioned_by_hospital'
 KAGGLE_RCLONE_SECRET = 'RCLONE_CONFIG'
 KAGGLE_RCLONE_SECRET_FORMAT = 'base64'
@@ -74,3 +74,5 @@ If transfer fails, rerun only the final cell; it reuses existing local files and
 ## Verification scope
 
 Synthetic tests cover exact pairing, missing/duplicate/orphan masks and IDs, official variant isolation, both binary encodings, empty/corrupt/nonbinary/misaligned masks, containment, inclusive vCDR, reproducible training examples, source preservation, output isolation, disabled notebook defaults, derived-only transfer ordering and retry after failure. The reusable preparation path was also run on all 485 locally extracted hospital-partition images and 970 masks; temporary extracted files and generated manifests were removed afterward. No Kaggle runtime or real Drive write was used for development verification, and no training was performed.
+
+Kaggle discovery is restricted to directories named `rim-one-dl-research` containing both `images/` and `annotations/`. It supports short and nested `/kaggle/input/datasets/<owner>/...` mounts, prints the actual roots, and stops on missing/ambiguous attachments. Both explicit roots bypass discovery. This resolves storage paths only: the image tree must retain the selected official partition and train/test directories; the notebook never invents splits. Local runs still require explicit paths.

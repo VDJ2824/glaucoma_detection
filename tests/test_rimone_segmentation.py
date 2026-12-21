@@ -9,7 +9,7 @@ import pytest
 
 from glaucoma.segmentation.rimone import (
     DERIVED, SESSION, PairingError, binary_mask, pair_dataset, plot_examples,
-    publish_preparation, reference_vcdr, resolve_layout, save_preparation, validate_pairs,
+    publish_preparation, reference_vcdr, resolve_input_roots, resolve_layout, save_preparation, validate_pairs,
 )
 from test_kaggle_session_chain import FakeDrive
 
@@ -34,6 +34,31 @@ def prepared(dataset):
     images, masks, run = dataset
     pairs, root, mask_root = pair_dataset(images, masks)
     return validate_pairs(pairs, root, mask_root), root, mask_root, run
+
+
+@pytest.mark.parametrize('layout', ['rim-one-dl-research', 'datasets/owner/rim-one-dl-research/rim-one-dl-research'])
+def test_named_kaggle_attachment_layouts(tmp_path, layout):
+    root = tmp_path / layout
+    (root / 'images').mkdir(parents=True)
+    (root / 'annotations').mkdir()
+    images, masks = resolve_input_roots(kaggle=True, input_root=tmp_path)
+    assert images == root / 'images' and masks == root / 'annotations'
+
+
+def test_kaggle_attachment_missing_ambiguous_and_explicit_override(tmp_path):
+    with pytest.raises(ValueError, match='found 0'):
+        resolve_input_roots(kaggle=True, input_root=tmp_path)
+    for prefix in ('one', 'two'):
+        root = tmp_path / prefix / 'rim-one-dl-research'
+        (root / 'images').mkdir(parents=True)
+        (root / 'annotations').mkdir()
+    with pytest.raises(ValueError, match='found 2'):
+        resolve_input_roots(kaggle=True, input_root=tmp_path)
+    assert resolve_input_roots(root/'images', root/'annotations', kaggle=True, input_root=tmp_path) == (root/'images', root/'annotations')
+    with pytest.raises(ValueError, match='must remain under'):
+        resolve_input_roots('/outside/images', '/outside/masks', kaggle=True, input_root=tmp_path)
+    with pytest.raises(ValueError, match='Local execution requires explicit'):
+        resolve_input_roots()
 
 
 def test_pairing_dimensions_vcdr_and_source_preservation(dataset):
