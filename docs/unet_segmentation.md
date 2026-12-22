@@ -76,3 +76,45 @@ Per-image data and overlays remain private. Test overlays are post-hoc only and 
 Synthetic checks exercise class conversion, paired augmentation, nearest-neighbor masks, inverse geometry/vCDR, exact exclusions, deterministic split/test isolation, verified patient grouping, finite partial batches, validation augmentation guards, U-Net gradients/loss/metric serialization, fitting/checkpoint save/reload, smoke/full artifact separation, completed-run protection, original-coordinate test coverage/empty counts/MAE denominator, verified handoff restore and failed-upload retry. Synthetic TensorFlow updates and tiny fitting cycles are functional tests, not measured research performance. No real retinal training/evaluation or live Kaggle/Drive writes were performed during implementation.
 
 A read-only live check of the configured private Drive on 21 December 2026 successfully restored and checksum/hash-verified the actual session 09 and its two declared metadata files. The original manifest had 485 rows and exactly the five expected exclusions; the fixed image-level split produced 260 train, 47 validation and 173 test assignments. The check used temporary local staging, fetched no raw images/masks, and made no remote writes. The local full suite passed 291 tests. Kaggle execution, real-data smoke convergence, baseline training and held-out segmentation performance remain unverified until explicitly run by the researcher.
+
+## Training-only debugging before the existing smoke cell
+
+Notebook 10 now has section **5a**, immediately before the original section 6 smoke test. No baseline architecture, loss, optimizer, geometry, normal smoke/full-training cell, final-test cell or Drive publisher is changed. All debug flags default False. Existing settings and assignments are read and hash-verified; do not regenerate them for a diagnostic run. Keep this notebook private when displaying references/predictions.
+
+For a fresh Kaggle kernel, use the updated notebook's published source pin and enable the existing Base64 Secret. Set:
+
+```python
+RUN_KAGGLE_SETUP = True
+RESTORE_SESSION09 = True
+RESTORE_TRAINED_RUN = True  # restore the saved session 10 config and frozen assignments
+ACCEPT_REFERENCE_EXCLUSIONS = True
+PREPARE_EXPERIMENT = False  # preserve the existing config, source revision and splits
+RUN_TARGET_ROUNDTRIP = True
+RUN_ONE_IMAGE_OVERFIT = False
+RUN_DEBUG_SIX_IMAGE = False
+ROUNDTRIP_REVIEWED = False
+DEBUG_IMAGE_ID = None       # fixed first recorded/seeded smoke TRAIN image
+DEBUG_TAG = 'debug_v1'
+DEBUG_EPOCHS = None         # saved smoke_epochs; override only for a new debug attempt
+RUN_SMOKE_TEST = RUN_FULL_TRAINING = RUN_FINAL_TEST = False
+SHOW_TEST_OVERLAYS = SHOW_PRIVATE_OVERLAYS = SHOW_HISTORY = False
+PUBLISH_TO_DRIVE = False
+```
+
+If the frozen run is already present in the current runtime, restore flags can remain False. In a new kernel, `RESTORE_TRAINED_RUN` can restore a published `prepared` session too; no full training is required. It restores declared artifacts and can include full model weights if previously published, but diagnostics never load them. Do not set `PREPARE_EXPERIMENT=True` against an older frozen config just because this notebook uses a newer helper pin. `EXPERIMENT_NAME` and `KAGGLE_RUN_NAME` must match the original run.
+
+Cell order:
+
+1. Run settings, checkout/imports and section 3 restore/current-root resolution. Skip section 4 preparation. Read section 5's unchanged model explanation.
+2. In **5a**, run the round-trip cell. It exercises `load_sample()` and the real `make_dataset(..., augment=False)` path and checks their tensors agree. It prints the TRAIN ID; dimensions/resizing/padding; float32 RGB range; int32 sparse target shape/IDs; all class counts before/after resizing; perfect-target existing loss; and restored disc/cup Dice and signed/absolute vCDR difference. It uses the actual argmax and `inverse_classes()` inference path, not an alternative restoration. Inspect the three panels. A vanished cup blocks fitting; any visible shift/clipping/box-shaped reference boundary requires investigation, not a guessed correction.
+3. Once reviewed, set `ROUNDTRIP_REVIEWED=True` and `RUN_ONE_IMAGE_OVERFIT=True`, leave the six-image and all normal training/test flags False, and run the one-image cell. It creates a fresh existing U-Net with the saved seed, dimensions, filters, unchanged loss and Adam learning rate. No augmentation, validation or test inputs are used. Inspect separate disc/cup scores and contours in model and original coordinates, predicted pixel counts, cup component count, foreground in padding, probability on the reference cup and learning curves. Completing epochs is not proof of overfit.
+4. Only if BOTH one-image model-resolution Dice meet the saved target (normally 0.90), set `RUN_ONE_IMAGE_OVERFIT=False` and `RUN_DEBUG_SIX_IMAGE=True`, then run the six-image debug cell. It uses the original saved smoke IDs when available, otherwise the exact original sample procedure on frozen assignments with its saved seed. An incompatible smoke record stops. The same six examples are freshly fitted with augmentation off and per-image disc/cup metrics; every failed/empty cup remains visible. The original section 6 cell stays disabled and its artifacts are untouched.
+5. Stop for evidence review. Do not run full training, final evaluation or Drive publishing during diagnostics. Guards reject combining diagnostics with those execution/plot flags. No target mask is corrected and no loss, threshold, architecture or interpolation method is automatically changed.
+
+Diagnostic artifacts live only under `diagnostics/<EXPERIMENT_NAME>/<DEBUG_TAG>/` within the existing temporary run. `roundtrip.json` contains reference geometry/contract evidence; `one_image/` and `six_image/` contain their own selected IDs, settings, history, per-image table, report and diagnostic-only model. Panels are notebook output only. The publisher's fixed allowlist excludes this entire tree. Original full/smoke files, frozen manifests, config and session handoffs are preserved. Fit directories cannot be overwritten: retain an earlier failed attempt and use a new `DEBUG_TAG`, repeating the round trip and its review before another fit.
+
+Interpretation: a good perfect-target round trip with a bad one-image fit points to learning/targets/loss-contract or class-balance evidence to inspect, rather than justifying a geometry change. Fragmented/rectangular predictions already present at model resolution originate before restoration. Good model-grid predictions but distorted original-coordinate output focus attention on restoration or plotting. Contours include the image border for all-foreground predictions, so an all-rim prediction is explicitly visible as a rectangle rather than silently omitted. Component counts are diagnostic only; no component filtering is applied.
+
+Development checks used synthetic off-centre non-square references with noninteger resizing/padding, an intentionally vanishing tiny cup, real sparse loss/dataset paths, isolated one-/six-image synthetic fits, source-file preservation, training-only selection and execution guards. A read-only check also used one local archive TRAIN image selected from the actual frozen Drive assignments: target IDs/cup retention and the perfect-target original-coordinate agreement were healthy. This check establishes neither that every target is correct nor that the reported smoke model learned correctly. Per-image identifiers, retinal panels and raw data were not committed. No actual retinal model was fitted, no held-out test pixels were accessed, no Drive data was written, and no Kaggle/GPU execution occurred during development. Actual one-image convergence and the reported six-image model failure still require the researcher's opt-in Kaggle diagnostics.
+
+The diagnostic update passed the full 302-test local regression suite on 22 December 2026. Its own flags display the private diagnostic panels; leave normal `SHOW_PRIVATE_OVERLAYS=False` so the later baseline plotting cell does not load another model or validation images. No change to geometry, loss or architecture was justified by the checked perfect-target round trip. One-/six-image real-data fitting still needs the opt-in Kaggle run.
