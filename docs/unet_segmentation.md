@@ -118,3 +118,20 @@ Interpretation: a good perfect-target round trip with a bad one-image fit points
 Development checks used synthetic off-centre non-square references with noninteger resizing/padding, an intentionally vanishing tiny cup, real sparse loss/dataset paths, isolated one-/six-image synthetic fits, source-file preservation, training-only selection and execution guards. A read-only check also used one local archive TRAIN image selected from the actual frozen Drive assignments: target IDs/cup retention and the perfect-target original-coordinate agreement were healthy. This check establishes neither that every target is correct nor that the reported smoke model learned correctly. Per-image identifiers, retinal panels and raw data were not committed. No actual retinal model was fitted, no held-out test pixels were accessed, no Drive data was written, and no Kaggle/GPU execution occurred during development. Actual one-image convergence and the reported six-image model failure still require the researcher's opt-in Kaggle diagnostics.
 
 The diagnostic update passed the full 302-test local regression suite on 22 December 2026. Its own flags display the private diagnostic panels; leave normal `SHOW_PRIVATE_OVERLAYS=False` so the later baseline plotting cell does not load another model or validation images. No change to geometry, loss or architecture was justified by the checked perfect-target round trip. One-/six-image real-data fitting still needs the opt-in Kaggle run.
+
+### Retry the one-image diagnostic at a lower learning rate
+
+A file-exists error intentionally protects the previous attempt. Do not delete its files or edit the frozen baseline `SETTINGS['learning_rate']`. The diagnostic-only `DEBUG_LR_SCALE` defaults to `1.0` (unchanged saved rate). To compare one-tenth of that rate, use the updated notebook with:
+
+```python
+DEBUG_TAG = 'debug_lr_0p1_v1'  # new name; retain debug_v1 and its evidence
+DEBUG_LR_SCALE = 0.1          # saved 0.001 becomes diagnostic Adam LR 0.0001
+RUN_TARGET_ROUNDTRIP = True
+ROUNDTRIP_REVIEWED = False
+RUN_ONE_IMAGE_OVERFIT = False
+RUN_DEBUG_SIX_IMAGE = False
+```
+
+Run the round-trip cell for this new tag, inspect it, then set `ROUNDTRIP_REVIEWED=True` and `RUN_ONE_IMAGE_OVERFIT=True` and run only the one-image cell. Keep the original smoke/full/final-test/publishing flags off. `DEBUG_EPOCHS` remains an independent diagnostic setting; the saved image, seed, targets, architecture and loss remain unchanged. The helper copies saved settings in memory and records both the original and effective learning rates in its own settings/report JSON. It never changes the baseline config. A six-image diagnostic under that tag must use the same scale as its passed one-image diagnostic. Each fit directory is still protected: use another new tag for another attempt. A reduced learning rate is a controlled comparison, not evidence that it will improve convergence.
+
+You can keep the current Kaggle runtime and its existing local diagnostic files. After the updated pinned checkout/import setup, the diagnostic guard/import cell reloads the helper so an older cached function does not reject the new LR argument. In an already restored runtime, session restore flags can remain False. Run the guard/round-trip cell before the fit cell; no runtime reset, file deletion or baseline configuration edit is needed.

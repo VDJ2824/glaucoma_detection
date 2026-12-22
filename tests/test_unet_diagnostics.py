@@ -184,3 +184,39 @@ def test_debug_cell_rejects_non_debug_execution(unsafe_flag):
     source=next(''.join(c['source']) for c in notebook['cells'] if c['id']=='unet-debug-roundtrip')
     with pytest.raises(ValueError,match='isolated diagnostics'):
         exec(source,ns)
+
+
+def test_lower_lr_trial_is_isolated_recorded_and_cannot_overwrite(prepared,monkeypatch):
+    run,images,masks,_,_=prepared
+    import glaucoma.segmentation.unet as unet
+    original_factory=unet.build_unet;rates=[]
+    def build(*args):
+        model=original_factory(*args)
+        rates.append(float(model.optimizer.learning_rate.numpy()))
+        return model
+    monkeypatch.setattr(unet,'build_unet',build)
+    before=snapshot(run)
+    tag='debug_lr_0p1'
+    diagnostic.roundtrip(run,images,masks,tag=tag,show=False)
+    result=diagnostic.fit_debug(run,images,masks,tag=tag,epochs=1,
+        roundtrip_reviewed=True,learning_rate_scale=0.1,show=False)
+    assert np.isclose(rates[0],0.0001)
+    assert result['original_learning_rate']==0.001 and result['effective_learning_rate']==0.0001
+    saved=json.loads((run/f'diagnostics/unet_v1/{tag}/one_image/settings.json').read_text())
+    assert saved['settings']['learning_rate']==0.0001 and saved['learning_rate_scale']==0.1
+    assert all(path.read_bytes()==value for path,value in before.items())
+    with pytest.raises(FileExistsError,match='NEW DEBUG_TAG'):
+        diagnostic.fit_debug(run,images,masks,tag=tag,epochs=1,
+            roundtrip_reviewed=True,learning_rate_scale=0.1,show=False)
+    # Synthetic passed gate: a six-image comparison cannot silently switch back to LR 1x.
+    report=run/f'diagnostics/unet_v1/{tag}/one_image/report.json'
+    gate=json.loads(report.read_text());gate['both_model_dice_target_met']=True;report.write_text(json.dumps(gate))
+    with pytest.raises(ValueError,match='must match'):
+        diagnostic.fit_debug(run,images,masks,tag=tag,kind='six_image',epochs=1,
+            roundtrip_reviewed=True,learning_rate_scale=1.0,show=False)
+
+
+@pytest.mark.parametrize('scale',[0,-1,float('nan'),float('inf'),True,'0.1'])
+def test_invalid_debug_lr_scale_is_rejected_before_any_work(scale):
+    with pytest.raises(ValueError,match='DEBUG_LR_SCALE'):
+        diagnostic.fit_debug('/unused','/unused','/unused',learning_rate_scale=scale,show=False)
