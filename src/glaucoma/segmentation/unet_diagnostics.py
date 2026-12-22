@@ -1,5 +1,6 @@
 """Opt-in TRAIN-only U-Net diagnostics; never touch full/smoke/checkpoint handoffs."""
 import json
+import copy
 from pathlib import Path
 
 import cv2
@@ -170,9 +171,12 @@ def _measure(model,rows,image_root,mask_root,settings,show=False):
 
 
 def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',image_id=None,
-              kind='one_image',epochs=None,roundtrip_reviewed=False,show=True):
-    """Fresh unchanged baseline; isolated artifacts; never invoke full training/test."""
+              kind='one_image',epochs=None,roundtrip_reviewed=False,show=True,learning_rate_scale=1.0):
+    """Fresh baseline; optional recorded diagnostic LR scaling; no full-run changes."""
     if kind not in {'one_image','six_image'}: raise ValueError('Use one_image or six_image diagnostics')
+    if isinstance(learning_rate_scale,bool) or not isinstance(learning_rate_scale,(int,float)) or not np.isfinite(learning_rate_scale) or learning_rate_scale<=0:
+        raise ValueError('DEBUG_LR_SCALE must be a positive finite number')
+    learning_rate_scale=float(learning_rate_scale)
     if not roundtrip_reviewed: raise ValueError('Inspect the perfect-target round trip and set ROUNDTRIP_REVIEWED=True first')
     p,config,train,root,provenance=_context(run,experiment,tag)
     report_path=root/'roundtrip.json'
@@ -190,17 +194,25 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
         if (not one.get('both_model_dice_target_met') or one.get('image_ids')!=[selected]
             or any(one.get(key)!=value for key,value in provenance.items())):
             raise ValueError('One-image check has not passed both disc and cup Dice; inspect evidence before six-image fitting')
+        if one.get('learning_rate_scale',1.0)!=learning_rate_scale:
+            raise ValueError('Six-image DEBUG_LR_SCALE must match the passed one-image diagnostic')
         if len(rows)!=6: raise ValueError('Expected the existing six-image cohort; review its saved smoke IDs')
     if rows.empty or not rows.split.eq('train').all(): raise ValueError('Training-only diagnostics required')
     from glaucoma.segmentation.unet import build_unet,make_dataset,segmentation_loss
     import tensorflow as tf
-    settings=config['settings']
+    settings=copy.deepcopy(config['settings'])
+    original_learning_rate=settings['learning_rate']
+    settings['learning_rate']=float(original_learning_rate*learning_rate_scale)
+    if not np.isfinite(settings['learning_rate']) or settings['learning_rate']<=0:
+        raise ValueError('Scaled diagnostic learning rate must be positive and finite')
     epochs=settings['smoke_epochs'] if epochs is None else epochs
     if type(epochs) is not int or epochs<1: raise ValueError('DEBUG_EPOCHS must be a positive integer')
     for row in rows.to_dict('records'):
         _,target,_,_=_sample(row,image_root,mask_root,settings)
         if not np.any(target==2): raise ValueError('Cup missing in a resized training target')
     destination=root/kind
+    if destination.exists():
+        raise FileExistsError(f'Diagnostic attempt already exists: {destination}. Choose a NEW DEBUG_TAG and rerun/review its round trip; earlier files were preserved.')
     destination.mkdir(parents=True,exist_ok=False)  # never overwrite earlier debug attempts
     rows[['image_id','split']].to_csv(destination/'image_ids.csv',index=False)
     tf.keras.utils.set_random_seed(settings['seed'])
@@ -212,6 +224,8 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
     if not np.isfinite(initial_loss): raise ValueError('Initial existing loss is not finite; inspect sparse targets')
     _dump(destination/'settings.json',dict(**provenance,kind=kind,image_ids=rows.image_id.tolist(),
          seed=settings['seed'],epochs=epochs,augmentation=False,settings=settings,
+         original_learning_rate=original_learning_rate,learning_rate_scale=learning_rate_scale,
+         effective_learning_rate=settings['learning_rate'],
          optimizer=type(model.optimizer).__name__,loss=model.loss.__name__,initial_loss=initial_loss))
     history=model.fit(dataset,epochs=epochs,shuffle=False,verbose=2,
                       callbacks=[tf.keras.callbacks.CSVLogger(str(destination/'epochs.csv'))]).history
@@ -226,6 +240,8 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
     pd.DataFrame(flat).to_csv(destination/'per_image.csv',index=False)
     target=settings['smoke_dice_target']
     result=dict(**provenance,kind=kind,image_ids=rows.image_id.tolist(),cohort_source=cohort_source,
+                original_learning_rate=original_learning_rate,learning_rate_scale=learning_rate_scale,
+                effective_learning_rate=settings['learning_rate'],
                 dice_target=target,both_model_dice_target_met=all(r['model_disc_dice']>=target and r['model_cup_dice']>=target for r in records),
                 mean_model_disc_dice=float(np.mean([r['model_disc_dice'] for r in records])),
                 mean_model_cup_dice=float(np.mean([r['model_cup_dice'] for r in records])),
@@ -233,6 +249,7 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
                 final_loss=float(model.evaluate(dataset,return_dict=True,verbose=0)['loss']))
     _dump(destination/'report.json',result)
     print(pd.DataFrame(flat).to_string(index=False))
+    print('Diagnostic learning rate:',settings['learning_rate'],'(saved baseline:',original_learning_rate,')')
     print('Every image passes BOTH disc/cup targets:',result['both_model_dice_target_met'])
     if show:
         import matplotlib.pyplot as plt
