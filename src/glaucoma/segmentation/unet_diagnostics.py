@@ -416,3 +416,56 @@ def weighted_six_debug(run,image_root,mask_root,*,source_tag,tag='weighted_six_v
         kind='six_image',epochs=epochs,roundtrip_reviewed=roundtrip_reviewed,show=show,learning_rate_scale=0.1,
         loss_mode='cup_weighted_ce',class_weights=one['class_weights'],source_tag=source_tag,
         select_best_epoch=True,require_recorded_smoke=True,comparison_updates=300)
+
+
+def stage_weighted_six_evidence(run,*,source_tag,experiment='unet_v1',one_image_report=None,
+                                 roundtrip_report=None,smoke_record=None):
+    """Copy explicitly attached JSON evidence byte-for-byte to its expected local layout."""
+    p,_,train,root,provenance=_context(run,experiment,source_tag)
+    targets={'one_image_report':root/'one_image_weighted/report.json',
+             'roundtrip_report':root/'roundtrip.json',
+             'smoke_record':paths(run,experiment+'_smoke')['state']}
+    supplied={'one_image_report':one_image_report,'roundtrip_report':roundtrip_report,'smoke_record':smoke_record}
+    pending=[]
+    records={}
+    for kind,value in supplied.items():
+        if value is None:continue
+        source=Path(value).expanduser().resolve()
+        if not source.is_file():raise FileNotFoundError(f'Attached {kind} does not exist: {source}')
+        record=json.loads(source.read_text())
+        if any(record.get(key)!=digest for key,digest in provenance.items()):
+            raise ValueError(f'{kind} belongs to different frozen config/assignments; original evidence preserved')
+        if kind=='one_image_report':
+            ids=record.get('image_ids',[])
+            if (record.get('loss_mode')!='cup_weighted_ce' or not record.get('both_model_dice_target_met')
+                or not record.get('post_update_audit',{}).get('verified') or len(ids)!=1 or ids[0] not in set(train.image_id)
+                or record.get('learning_rate_scale')!=0.1):
+                raise ValueError('Attach the passed audited weighted-one report at LR scale 0.1')
+        elif kind=='roundtrip_report':
+            if record.get('image_id') not in set(train.image_id) or not record.get('cup_retained'):
+                raise ValueError('Attach a valid TRAIN round-trip report with retained cup')
+        else:
+            ids=record.get('image_ids',[])
+            if not record.get('smoke') or len(ids)!=6 or len(set(ids))!=6 or not set(ids)<=set(train.image_id):
+                raise ValueError('Original smoke record must contain the exact six unique valid TRAIN IDs')
+        destination=targets[kind]
+        if destination.is_symlink() or not destination.resolve().is_relative_to(p['run']):
+            raise ValueError('Evidence destination escapes writable run')
+        if destination.exists() and destination.read_bytes()!=source.read_bytes():
+            raise FileExistsError(f'Existing evidence differs: {destination}; nothing was overwritten')
+        records[kind]=record
+        pending.append((source,destination))
+    for kind,destination in targets.items():
+        if kind not in records and destination.is_file():records[kind]=json.loads(destination.read_text())
+    if 'one_image_report' in records and 'roundtrip_report' in records:
+        if records['one_image_report'].get('image_ids')!=[records['roundtrip_report'].get('image_id')]:
+            raise ValueError('One-image and round-trip evidence refer to different TRAIN images')
+    # All supplied evidence is validated before any copy. Never fabricate missing files.
+    for source,destination in pending:
+        destination.parent.mkdir(parents=True,exist_ok=True)
+        if not destination.exists():destination.write_bytes(source.read_bytes())
+        if destination.read_bytes()!=source.read_bytes():raise ValueError('Evidence staging verification failed')
+        print('Verified staged evidence:',destination)
+    missing=[str(path) for path in targets.values() if not path.is_file()]
+    if missing:print('Still required before weighted-six training:\n'+'\n'.join(missing))
+    return missing
