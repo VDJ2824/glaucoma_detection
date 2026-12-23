@@ -357,3 +357,31 @@ def test_weighted_six_worst_epoch_checkpoint_and_update_exposure_accounting(prep
     finally:state.write_bytes(original)
     with pytest.raises(ValueError,match='separate'):
         diagnostic.weighted_six_debug(run,images,masks,source_tag=source,tag=source,epochs=1,show=False)
+
+
+def test_attached_evidence_is_staged_without_changing_bytes(prepared,tmp_path):
+    run,_,_,_,cohort=prepared
+    _,_,_,_,proof=diagnostic._context(run,'unet_v1','imported_tag')
+    attached=tmp_path/'input';attached.mkdir()
+    report=attached/'downloaded_report.json'
+    report.write_text(json.dumps(dict(**proof,loss_mode='cup_weighted_ce',both_model_dice_target_met=True,
+        post_update_audit=dict(verified=True),image_ids=[cohort.iloc[0].image_id],learning_rate_scale=0.1)))
+    original=report.read_bytes()
+    missing=diagnostic.stage_weighted_six_evidence(run,source_tag='imported_tag',one_image_report=report)
+    destination=run/'diagnostics/unet_v1/imported_tag/one_image_weighted/report.json'
+    assert destination.read_bytes()==original and report.read_bytes()==original
+    assert len(missing)==1 and missing[0].endswith('roundtrip.json')  # original smoke record exists in fixture
+    trip=attached/'original_roundtrip.json'
+    trip.write_text(json.dumps(dict(**proof,image_id=cohort.iloc[0].image_id,cup_retained=True)))
+    smoke=attached/'original_smoke.json';smoke.write_bytes(paths(run,'unet_v1_smoke')['state'].read_bytes())
+    assert diagnostic.stage_weighted_six_evidence(run,source_tag='imported_tag',roundtrip_report=trip,smoke_record=smoke)==[]
+    assert (run/'diagnostics/unet_v1/imported_tag/roundtrip.json').read_bytes()==trip.read_bytes()
+    report.write_text(json.dumps(dict(**proof,loss_mode='cup_weighted_ce',both_model_dice_target_met=True,
+        post_update_audit=dict(verified=True),image_ids=[cohort.iloc[1].image_id],learning_rate_scale=0.1)))
+    with pytest.raises(FileExistsError,match='Existing evidence differs'):
+        diagnostic.stage_weighted_six_evidence(run,source_tag='imported_tag',one_image_report=report)
+    assert destination.read_bytes()==original
+    invalid=attached/'wrong_run.json';invalid.write_text(json.dumps(dict(config_sha256='wrong')))
+    with pytest.raises(ValueError,match='different frozen'):
+        diagnostic.stage_weighted_six_evidence(run,source_tag='bad_import',one_image_report=invalid)
+    assert not (run/'diagnostics/unet_v1/bad_import').exists()

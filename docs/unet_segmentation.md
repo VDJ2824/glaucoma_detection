@@ -190,3 +190,16 @@ The run always reaches its update-budget comparison (subject to the configured e
 The new target's `six_image_weighted/` contains `epoch_per_image.csv`, `epoch_selection.csv`, the update-comparison JSON, `best.keras`, histories, per-image table and a selection/provenance report. It remains inside the separate diagnostic tree and outside Drive publishing. Choose a new `WEIGHTED_SIX_TAG` for another attempt; keep `WEIGHTED_ONE_IMAGE_TAG` pointing at the successful source. No full training or final test is launched. Development verification uses short synthetic fits and reloads a synthetic best checkpoint to compare its output to the selected cached output; no 300-epoch retinal run or Kaggle convergence is claimed.
 
 The weighted-six update passed 313 local regression tests on 23 December 2026. Short synthetic fits verified recorded-ID enforcement, worst-image/first-tie epoch selection, exact selected-checkpoint outputs, actual update/exposure accounting and the batch-size-4 epoch-150 plan. No real 300-epoch fit, Kaggle convergence, held-out evaluation or private Drive write was performed during development.
+
+### Restore downloaded evidence without rebuilding directories manually
+
+The weighted-six cell now accepts explicit file paths and stages verified JSON copies into the layout the helper expects:
+
+```python
+WEIGHTED_ONE_IMAGE_TAG = 'debug_postupdate_v1_1'
+WEIGHTED_ONE_REPORT_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/unet_v1_debug_postupdate_v1_1_report.json'
+WEIGHTED_ROUNDTRIP_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/roundtrip.json'
+ORIGINAL_SMOKE_RECORD_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/training.json'
+```
+
+Use the actual mounted paths (Kaggle's Copy Path action can help), not these placeholders. Leave each path `None` if that evidence already exists in the expected local run. After restoring the frozen config/assignments and running the updated diagnostic guard/import cell, run the weighted-six cell. It validates supplied config/split hashes, the passed weighted-one result, and the original six-ID smoke record; copies bytes into the writable `/tmp` run; and lists all remaining missing files before training. It neither modifies the attached inputs nor overwrites differing existing evidence. Only existing original metadata is accepted: the downloaded one-image report cannot supply the other five original smoke IDs. If the round-trip or original smoke record was not retained, recover those files from the prior runtime/private outputs first; no missing results or cohort assignments are fabricated. This staging does not upload to Drive or retrain the single image.
