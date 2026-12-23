@@ -149,7 +149,7 @@ def test_notebook_preserves_original_smoke_full_test_and_handoff_cells():
         if cell['id'] not in {'rimone-10-01','rimone-10-05'}:
             assert before['source']==cell['source']
     debug=[c for c in new['cells'] if c['id'] not in originals]
-    assert len(debug)==4
+    assert len(debug)==5
     last=next(i for i,c in enumerate(new['cells']) if c['id']=='unet-debug-six-images')
     assert new['cells'][last+1]['id']=='rimone-10-09'
 
@@ -220,3 +220,87 @@ def test_lower_lr_trial_is_isolated_recorded_and_cannot_overwrite(prepared,monke
 def test_invalid_debug_lr_scale_is_rejected_before_any_work(scale):
     with pytest.raises(ValueError,match='DEBUG_LR_SCALE'):
         diagnostic.fit_debug('/unused','/unused','/unused',learning_rate_scale=scale,show=False)
+
+
+def test_post_update_output_is_the_only_source_for_metrics_and_panels(prepared,monkeypatch):
+    import tensorflow as tf
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import hashlib
+    import glaucoma.segmentation.unet as unet
+    run,images,masks,_,_=prepared
+    calls=[];panels=[];factory=unet.build_unet
+    def build(*args):
+        model=factory(*args);original_call=model.call
+        def invoke(inputs,*a,**kw):
+            value=original_call(inputs,*a,**kw)
+            if not tf.inside_function():
+                calls.append((int(model.optimizer.iterations.numpy()),hashlib.sha256(inputs.numpy().tobytes()).hexdigest(),value.numpy().copy(),id(model)))
+            return value
+        model.call=invoke
+        model.evaluate=lambda *a,**kw:pytest.fail('No second final evaluation forward allowed')
+        return model
+    monkeypatch.setattr(unet,'build_unet',build)
+    monkeypatch.setattr(tf.keras.models,'load_model',lambda *a,**kw:pytest.fail('Diagnostic must not reload a checkpoint'))
+    overlay=diagnostic._overlay
+    def plot(axis,image,labels,title):
+        if title=='Model grid: prediction':panels.append(labels.copy())
+        return overlay(axis,image,labels,title)
+    monkeypatch.setattr(diagnostic,'_overlay',plot);monkeypatch.setattr(plt,'show',lambda:None)
+    diagnostic.roundtrip(run,images,masks,tag='postupdate',show=False)
+    result=diagnostic.fit_debug(run,images,masks,tag='postupdate',epochs=2,roundtrip_reviewed=True,show=True)
+    assert [c[0] for c in calls]==[0,1,2]  # initial loss, then exactly one forward after each update
+    audit=result['post_update_audit']
+    assert audit['optimizer_iteration']==2 and audit['same_fitted_model_instance'] and not audit['checkpoint_reloaded']
+    assert audit['input_tensor_sha256']==calls[-1][1] and audit['model_object_id']==str(calls[-1][3])
+    labels=np.argmax(calls[-1][2][0],axis=-1)
+    assert np.array_equal(panels[0],labels)
+    report=result['per_image'][0]
+    assert report['predicted_counts']['cup']==int(np.count_nonzero(labels==2))
+    trace=pd.read_csv(run/'diagnostics/unet_v1/postupdate/one_image/post_update_hard_dice.csv')
+    assert trace.optimizer_iteration.tolist()==[1,2]
+    assert np.isclose(trace.iloc[-1].hard_disc_dice,report['model_disc_dice'])
+    assert np.isclose(trace.iloc[-1].hard_cup_dice,report['model_cup_dice'])
+    assert audit['max_manual_keras_dice_difference']<1e-6
+    plt.close('all')
+
+
+def test_weighted_ce_math_and_serialization():
+    import tensorflow as tf
+    from glaucoma.segmentation.unet_debug_losses import WeightedSparseCE
+    target=tf.constant([[[0,1,2]]],tf.int32)
+    probabilities=tf.constant([[[[.8,.1,.1],[.1,.8,.1],[.45,.45,.1]]]],tf.float32)
+    loss=WeightedSparseCE([1,1,4])
+    expected=(-2*np.log(.8)-4*np.log(.1))/6
+    assert np.isclose(float(loss(target,probabilities)),expected)
+    copied=tf.keras.losses.deserialize(tf.keras.losses.serialize(loss))
+    assert copied.class_weights==(1.,1.,4.)
+    assert np.isclose(float(copied(target,probabilities)),expected)
+
+
+def test_weighted_trial_uses_same_initial_weights_only_after_failed_audited_fit(prepared,monkeypatch):
+    import tensorflow as tf
+    run,images,masks,_,_=prepared
+    before=snapshot(run)
+    diagnostic.roundtrip(run,images,masks,tag='weighted_trial',show=False)
+    root=run/'diagnostics/unet_v1/weighted_trial'
+    baseline=diagnostic.fit_debug(run,images,masks,tag='weighted_trial',epochs=1,roundtrip_reviewed=True,show=False)
+    gate=root/'one_image/report.json'
+    # Synthetic eligibility fixtures exercise the guard independently of random convergence.
+    trial=dict(baseline);trial['both_model_dice_target_met']=True;gate.write_text(json.dumps(trial))
+    with pytest.raises(ValueError,match='failed audited baseline'):
+        diagnostic.fit_debug(run,images,masks,tag='weighted_trial',epochs=1,roundtrip_reviewed=True,show=False,loss_mode='cup_weighted_ce')
+    trial['both_model_dice_target_met']=False;gate.write_text(json.dumps(trial))
+    weighted=diagnostic.fit_debug(run,images,masks,tag='weighted_trial',epochs=1,roundtrip_reviewed=True,show=False,loss_mode='cup_weighted_ce')
+    assert weighted['initial_weights_sha256']==baseline['initial_weights_sha256']
+    assert weighted['post_update_audit']['input_tensor_sha256']==baseline['post_update_audit']['input_tensor_sha256']
+    assert weighted['class_weights']==[1,1,4] and weighted['loss_mode']=='cup_weighted_ce'
+    assert (root/'one_image_weighted/post_update_hard_dice.csv').is_file()
+    restored=tf.keras.models.load_model(root/'one_image_weighted/model.keras')
+    assert type(restored.loss).__name__=='WeightedSparseCE'
+    assert all(path.read_bytes()==value for path,value in before.items())
+    passed=dict(weighted);passed['both_model_dice_target_met']=True
+    (root/'one_image_weighted/report.json').write_text(json.dumps(passed))
+    with pytest.raises(ValueError,match='weights must match'):
+        diagnostic.fit_debug(run,images,masks,tag='weighted_trial',kind='six_image',epochs=1,roundtrip_reviewed=True,show=False,loss_mode='cup_weighted_ce',class_weights=[1,1,5])
