@@ -173,7 +173,8 @@ def _measure(rows,image_root,samples,final_probabilities,show=False):
 
 def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',image_id=None,
               kind='one_image',epochs=None,roundtrip_reviewed=False,show=True,learning_rate_scale=1.0,
-              loss_mode='baseline',class_weights=(1.0,1.0,4.0)):
+              loss_mode='baseline',class_weights=(1.0,1.0,4.0),source_tag=None,
+              select_best_epoch=False,require_recorded_smoke=False,comparison_updates=300):
     """Fresh baseline; optional recorded diagnostic LR scaling; no full-run changes."""
     if loss_mode not in {'baseline','cup_weighted_ce'}: raise ValueError('Unknown diagnostic loss mode')
     if loss_mode=='cup_weighted_ce' and (len(class_weights)!=3 or not np.isfinite(class_weights).all() or min(class_weights)<=0 or class_weights[2]<=max(class_weights[:2])):
@@ -184,7 +185,8 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
     learning_rate_scale=float(learning_rate_scale)
     if not roundtrip_reviewed: raise ValueError('Inspect the perfect-target round trip and set ROUNDTRIP_REVIEWED=True first')
     p,config,train,root,provenance=_context(run,experiment,tag)
-    report_path=root/'roundtrip.json'
+    evidence_root=root if source_tag is None else _context(run,experiment,source_tag)[3]
+    report_path=evidence_root/'roundtrip.json'
     if not report_path.is_file(): raise FileNotFoundError('Run the round-trip diagnostic first')
     reference_report=json.loads(report_path.read_text())
     selected=image_id or reference_report['image_id']
@@ -192,11 +194,15 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
         raise ValueError('Round-trip evidence differs from the fixed image/config/splits')
     if not reference_report['cup_retained']: raise ValueError('Training target has no cup pixels; do not fit')
     rows,cohort_source=fixed_smoke_rows(p,config,train)
+    if require_recorded_smoke and cohort_source!='existing_smoke_record':
+        raise FileNotFoundError('Exact original smoke IDs required: attach the original metrics/'+experiment+'_smoke/training.json; seeded reconstruction is disabled for this diagnostic')
+    if select_best_epoch and (kind!='six_image' or loss_mode!='cup_weighted_ce'):
+        raise ValueError('Worst-image selection is restricted to the weighted six-image diagnostic')
     if kind=='one_image':
         rows=train.loc[train.image_id.eq(selected)].copy()
     else:
         one_folder='one_image' if loss_mode=='baseline' else 'one_image_weighted'
-        one=json.loads((root/one_folder/'report.json').read_text())
+        one=json.loads((evidence_root/one_folder/'report.json').read_text())
         if (not one.get('post_update_audit',{}).get('verified') or not one.get('both_model_dice_target_met') or one.get('image_ids')!=[selected]
             or any(one.get(key)!=value for key,value in provenance.items())):
             raise ValueError('One-image check has not passed both disc and cup Dice; inspect evidence before six-image fitting')
@@ -206,7 +212,7 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
             raise ValueError('Six-image weights must match passed weighted one-image diagnostic')
         if len(rows)!=6: raise ValueError('Expected the existing six-image cohort; review its saved smoke IDs')
     if kind=='one_image' and loss_mode=='cup_weighted_ce':
-        baseline=json.loads((root/'one_image'/'report.json').read_text())
+        baseline=json.loads((evidence_root/'one_image'/'report.json').read_text())
         if (not baseline.get('post_update_audit',{}).get('verified') or baseline.get('both_model_dice_target_met')
             or baseline.get('image_ids')!=[selected] or baseline.get('learning_rate_scale',1.0)!=learning_rate_scale
             or any(baseline.get(key)!=value for key,value in provenance.items())):
@@ -220,11 +226,14 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
     if not np.isfinite(settings['learning_rate']) or settings['learning_rate']<=0:
         raise ValueError('Scaled diagnostic learning rate must be positive and finite')
     epochs=settings['smoke_epochs'] if epochs is None else epochs
+    if select_best_epoch and (type(comparison_updates) is not int or comparison_updates<1): raise ValueError('Positive update comparison required')
     if type(epochs) is not int or epochs<1: raise ValueError('DEBUG_EPOCHS must be a positive integer')
     samples=[_sample(row,image_root,mask_root,settings) for row in rows.to_dict('records')]
     for _,target,_,_ in samples:
         if not np.any(target==2): raise ValueError('Cup missing in a resized training target')
     destination=root/(kind+('_weighted' if loss_mode=='cup_weighted_ce' else ''))
+    if destination.exists() and source_tag is not None:
+        raise FileExistsError('Weighted-six attempt exists. Choose a NEW WEIGHTED_SIX_TAG; retain the successful WEIGHTED_ONE_IMAGE_TAG.')
     if destination.exists():
         raise FileExistsError(f'Diagnostic attempt already exists: {destination}. Choose a NEW DEBUG_TAG and rerun/review its round trip; earlier files were preserved.')
     destination.mkdir(parents=True,exist_ok=False)  # never overwrite earlier debug attempts
@@ -239,6 +248,8 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
     initial_weights_sha256=hashlib.sha256(b''.join(weight.numpy().tobytes() for weight in model.weights)).hexdigest()
     if kind=='one_image' and loss_mode=='cup_weighted_ce' and baseline.get('initial_weights_sha256')!=initial_weights_sha256:
         raise ValueError('Weighted comparison must start from the same seeded initial model weights')
+    if select_best_epoch and one.get('initial_weights_sha256')!=initial_weights_sha256:
+        raise ValueError('Fresh six-image model initialization differs from passed weighted one-image model')
     loss_function=segmentation_loss if loss_mode=='baseline' else model.loss
     x=tf.convert_to_tensor(np.stack([sample[0] for sample in samples]),tf.float32)
     y=tf.convert_to_tensor(np.stack([sample[1] for sample in samples]),tf.int32)
@@ -257,9 +268,17 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
          optimizer=type(model.optimizer).__name__,loss=getattr(model.loss,'__name__',type(model.loss).__name__),
          loss_mode=loss_mode,class_weights=list(class_weights) if loss_mode!='baseline' else None,
          initial_weights_sha256=initial_weights_sha256,initial_loss=initial_loss))
+    updates_per_epoch=(len(rows)+settings['batch_size']-1)//settings['batch_size']
+    comparison_epoch=(comparison_updates+updates_per_epoch-1)//updates_per_epoch
+    one_image_updates=one.get('post_update_audit',{}).get('optimizer_iteration') if kind=='six_image' else None
+    if select_best_epoch:
+        print('Weighted six-image budget:',dict(epochs=epochs,updates_per_epoch=updates_per_epoch,comparison_epoch=comparison_epoch,comparison_updates=comparison_updates,one_image_exposures=one_image_updates))
     # One forward pass after EACH optimizer update. The last output is the sole final prediction.
     trace=[]
     class PostUpdate(tf.keras.callbacks.Callback):
+        best_min=-1.0
+        first_all_pass_epoch=None
+        comparison=None
         def on_epoch_begin(self,epoch,logs=None): self.epoch=epoch+1
         def on_train_batch_end(self,batch,logs=None):
             self.final_probabilities=self.model(x,training=False).numpy()
@@ -280,28 +299,60 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
         def on_epoch_end(self,epoch,logs=None):
             logs['post_update_disc_dice']=float(np.mean([r['disc_dice'] for r in self.scores]))
             logs['post_update_cup_dice']=float(np.mean([r['cup_dice'] for r in self.scores]))
+            if select_best_epoch:
+                if self.iteration!=self.epoch*updates_per_epoch: raise ValueError('Actual optimizer updates differ from the exposure budget')
+                minimum=min(min(r['disc_dice'],r['cup_dice']) for r in self.scores)
+                passed=minimum>=settings['smoke_dice_target']
+                per_image=[dict(image_id=row['image_id'],epoch=self.epoch,optimizer_updates=self.iteration,
+                    exposures_per_image=self.epoch,disc_dice=score['disc_dice'],cup_dice=score['cup_dice'])
+                    for row,score in zip(rows.to_dict('records'),self.scores)]
+                path=destination/'epoch_per_image.csv'
+                pd.DataFrame(per_image).to_csv(path,index=False,mode='a',header=not path.exists())
+                summary=dict(epoch=self.epoch,optimizer_updates=self.iteration,exposures_per_image=self.epoch,
+                    worst_image_mask_dice=minimum,all_six_both_masks_pass=passed)
+                path=destination/'epoch_selection.csv'
+                pd.DataFrame([summary]).to_csv(path,index=False,mode='a',header=not path.exists())
+                logs['worst_image_mask_dice']=minimum
+                if passed and self.first_all_pass_epoch is None:self.first_all_pass_epoch=self.epoch
+                if minimum>self.best_min:
+                    self.best_min=minimum;self.best_epoch=self.epoch;self.best_iteration=self.iteration
+                    self.best_probabilities=self.final_probabilities.copy();self.best_scores=copy.deepcopy(self.scores)
+                    self.model.save(destination/'best.keras')
+                if self.epoch==comparison_epoch:
+                    self.comparison=dict(**summary,per_image=per_image,requested_updates=comparison_updates,
+                        one_image_exposures=one_image_updates)
+                    _dump(destination/f'comparison_{comparison_updates}_updates.json',self.comparison)
+                    print('Update-budget comparison:',summary)
+                    print(pd.DataFrame(per_image).to_string(index=False))
+                # Always reach the update comparison; continue only while all-mask fit is unmet.
+                if self.epoch>=comparison_epoch and self.best_min>=settings['smoke_dice_target']:
+                    self.model.stop_training=True
+
     capture=PostUpdate()
     history=model.fit(dataset,epochs=epochs,shuffle=False,verbose=2,
                       callbacks=[capture,tf.keras.callbacks.CSVLogger(str(destination/'epochs.csv'))]).history
     if capture.fitted_model_id!=id(model) or capture.iteration!=int(model.optimizer.iterations.numpy()):
         raise ValueError('Fitted model/optimizer changed after final captured update')
-    final_probabilities=capture.final_probabilities
+    training_final_iteration=capture.iteration
+    final_probabilities=capture.best_probabilities if select_best_epoch else capture.final_probabilities
+    measurement_scores=capture.best_scores if select_best_epoch else capture.scores
+    measurement_iteration=capture.best_iteration if select_best_epoch else capture.iteration
     # Check the existing Keras metric definition against independent numpy hard-label scoring.
     from glaucoma.segmentation.unet import disc_dice,cup_dice
-    manual=np.array([[r['disc_dice'],r['cup_dice']] for r in capture.scores])
+    manual=np.array([[r['disc_dice'],r['cup_dice']] for r in measurement_scores])
     keras=np.stack([disc_dice(y,final_probabilities).numpy(),cup_dice(y,final_probabilities).numpy()],axis=-1)
     if not np.allclose(manual,keras,atol=1e-6): raise ValueError('Manual and Keras hard Dice disagree')
     audit=dict(verified=True,same_fitted_model_instance=True,checkpoint_reloaded=False,
-               model_object_id=str(id(model)),optimizer_iteration=capture.iteration,
+               model_object_id=str(id(model)),optimizer_iteration=measurement_iteration,training_final_optimizer_iteration=training_final_iteration,
                input_tensor_sha256=hashlib.sha256(x.numpy().tobytes()).hexdigest(),
                target_tensor_sha256=hashlib.sha256(y.numpy().tobytes()).hexdigest(),
                final_probabilities_sha256=hashlib.sha256(final_probabilities.tobytes()).hexdigest(),
                max_manual_keras_dice_difference=float(np.max(np.abs(manual-keras))),
                keras_epoch_metric='hard argmax of pre-update forward outputs, aggregated over the epoch',
-               final_metric='hard argmax on one cached post-final-update forward output',
+               final_metric=('hard argmax on cached output from selected worst-image epoch' if select_best_epoch else 'hard argmax on one cached post-final-update forward output'),
                baseline_loss_dice='soft probabilities; not the logged hard Dice metric')
     _dump(destination/'history.json',{key:[float(x) for x in values] for key,values in history.items()})
-    model.save(destination/'model.keras')
+    if not select_best_epoch: model.save(destination/'model.keras')
     records=_measure(rows,image_root,samples,final_probabilities,show=show)
     # CSV columns remain scalar and make empty/fragmented cups visible per image.
     flat=[{**{k:v for k,v in r.items() if not isinstance(v,dict)},
@@ -319,6 +370,18 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
                 per_image=records,initial_loss=initial_loss,loss_mode=loss_mode,initial_weights_sha256=initial_weights_sha256,
                 class_weights=list(class_weights) if loss_mode!='baseline' else None,post_update_audit=audit,
                 final_loss=float(tf.reduce_mean(loss_function(y,tf.convert_to_tensor(final_probabilities)))) )
+    if select_best_epoch:
+        result['epoch_selection']=dict(criterion='maximize min of all six disc and cup hard Dice; first best tie',selection_coordinate_space='model_input_grid',
+            selected_epoch=capture.best_epoch,selected_updates=capture.best_iteration,worst_image_mask_dice=capture.best_min,
+            checkpoint='best.keras',checkpoint_sha256=sha256_file(destination/'best.keras'),
+            all_six_both_masks_same_epoch=capture.best_min>=target,first_all_pass_epoch=capture.first_all_pass_epoch,
+            completed_epochs=len(history['loss']),total_optimizer_updates=training_final_iteration,
+            exposures_per_image=len(history['loss']),updates_per_epoch=updates_per_epoch,
+            one_image_exposures=one_image_updates,planned_comparison_epoch=comparison_epoch,
+            comparison_update_budget=comparison_updates,comparison=capture.comparison)
+        result['source_one_image_tag']=source_tag or tag
+        result['source_one_image_report_sha256']=sha256_file(evidence_root/one_folder/'report.json')
+        print('Selected simultaneous worst-image result:',json.dumps(result['epoch_selection'],indent=2))
     _dump(destination/'report.json',result)
     print(pd.DataFrame(flat).to_string(index=False))
     print(json.dumps(audit,indent=2))
@@ -332,3 +395,24 @@ def fit_debug(run,image_root,mask_root,*,experiment='unet_v1',tag='debug_v1',ima
         for axis in axes: axis.legend();axis.set_xlabel('Epoch (zero-based)')
         figure.tight_layout();plt.show()
     return result
+
+
+def weighted_six_debug(run,image_root,mask_root,*,source_tag,tag='weighted_six_v1',
+                       experiment='unet_v1',epochs=300,roundtrip_reviewed=False,show=True):
+    """Strict recorded cohort, passed weighted source, 300-update/exposure comparison."""
+    if not isinstance(source_tag,str) or not source_tag.strip(): raise ValueError('Name the actual passed weighted one-image source tag')
+    if tag==source_tag: raise ValueError('Use a separate weighted-six debug tag')
+    if type(epochs) is not int or not 1<=epochs<=300: raise ValueError('Weighted-six epochs must be 1..300')
+    _,config,_,source,_=_context(run,experiment,source_tag)
+    if not np.isclose(config['settings']['smoke_dice_target'],0.90,rtol=0,atol=1e-12):
+        raise ValueError('This comparison requires the 0.90 disc/cup target')
+    one=json.loads((source/'one_image_weighted/report.json').read_text())
+    if one.get('loss_mode')!='cup_weighted_ce' or one.get('learning_rate_scale')!=0.1:
+        raise ValueError('Passed weighted one-image run must use cup_weighted_ce and DEBUG_LR_SCALE=0.1')
+    if not np.isclose(config['settings']['learning_rate']*0.1,0.0001,rtol=0,atol=1e-12):
+        raise ValueError('Expected effective diagnostic learning rate 0.0001')
+    print('Effective loss: class-weighted sparse CE; weights:',one['class_weights'],'; LR: 0.0001; seed:',config['settings']['seed'])
+    return fit_debug(run,image_root,mask_root,experiment=experiment,tag=tag,image_id=one['image_ids'][0],
+        kind='six_image',epochs=epochs,roundtrip_reviewed=roundtrip_reviewed,show=show,learning_rate_scale=0.1,
+        loss_mode='cup_weighted_ce',class_weights=one['class_weights'],source_tag=source_tag,
+        select_best_epoch=True,require_recorded_smoke=True,comparison_updates=300)
