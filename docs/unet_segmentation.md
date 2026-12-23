@@ -154,3 +154,39 @@ Run settings/checkout/restore with `PREPARE_EXPERIMENT=False`, then section 5a i
 Weighted outputs go to `one_image_weighted/` and `six_image_weighted/`, alongside rather than over the baseline diagnostic folders. The model settings, loss mode, class weights and initial-weight hash are recorded. Existing fit directories still cannot be overwritten. All debug outputs remain outside the production/Drive allowlist. The production factory, combined loss, checkpoint selection and final-test workflow are unchanged. These new checks were exercised with synthetic inputs only during implementation; actual post-update masks and weighted-loss convergence require the opt-in Kaggle run.
 
 The post-update/weighted diagnostic update passed 312 local regression tests on 23 December 2026. Tests verified a single final cached forward as the source of metrics/counts/panels, no reload or second evaluation, manual/Keras hard Dice agreement, weighted-CE arithmetic/serialization, matching initial weights and input tensors, fallback eligibility, and original-artifact preservation. No real retinal fitting or held-out evaluation was run; no production setting or private Drive data was changed.
+
+### Dedicated weighted six-image exposure comparison
+
+`RUN_WEIGHTED_SIX_IMAGE=False` is a new, separate opt-in flag. It reuses the multi-image `fit_debug()` path with per-epoch worst-image checkpoint selection. It does not replace the original smoke test, the earlier generic six-image diagnostic or any production setting.
+
+Keep the existing Kaggle runtime/files when possible. Two local evidence sources must exist: the actual successful weighted one-image tag (`one_image_weighted/report.json` plus its round-trip evidence), and the original smoke record `metrics/<EXPERIMENT_NAME>_smoke/training.json`. The latter supplies the exact six returned TRAIN IDs; this mode refuses seeded reconstruction or a missing/ambiguous record. Those diagnostic/smoke files were not included in normal Drive publishing, so a fresh runtime may need their original private files attached/staged. Do not fabricate replacements.
+
+Use these settings after the normal pinned checkout/import and restored frozen config/assignments (leave preparation off):
+
+```python
+PREPARE_EXPERIMENT = False
+RUN_TARGET_ROUNDTRIP = False
+RUN_ONE_IMAGE_OVERFIT = RUN_WEIGHTED_ONE_IMAGE = False
+RUN_DEBUG_SIX_IMAGE = RUN_SMOKE_TEST = False
+RUN_WEIGHTED_SIX_IMAGE = True
+WEIGHTED_ONE_IMAGE_TAG = 'YOUR_ACTUAL_SUCCESSFUL_WEIGHTED_TAG'
+WEIGHTED_SIX_TAG = 'weighted_six_v1'  # new tag, different from source
+WEIGHTED_SIX_EPOCHS = 300
+DEBUG_LR_SCALE = 0.1
+ROUNDTRIP_REVIEWED = True           # the source round trip was already inspected
+RUN_FULL_TRAINING = RUN_FINAL_TEST = False
+SHOW_TEST_OVERLAYS = SHOW_PRIVATE_OVERLAYS = SHOW_HISTORY = False
+PUBLISH_TO_DRIVE = False
+```
+
+Run sections 1–3 to configure checkout/imports/current roots (restore only needed existing files); skip section 4 preparation. Run the section 5a diagnostic guard/import cell, leave the earlier one-/six-image fitting cells disabled, then run the new **weighted-six** cell immediately before the original smoke section. Class weights and seed are read from the passed source experiment; the new mode enforces weighted sparse CE, LR scale 0.1 / effective LR 0.0001, identical seeded initial network weights, a fresh U-Net and no augmentation. The generic `DEBUG_CLASS_WEIGHTS` and `DEBUG_SIX_LOSS_MODE` do not override this source. Old source artifacts remain unchanged.
+
+After each complete epoch, all six references are scored together using hard argmax in the model grid from the final post-update output. The epoch score is the **minimum of all 12 disc/cup Dice values**. Save `best.keras` only when that worst score strictly improves; the first best tie is retained. The per-image table and both-coordinate overlays use the cached prediction from those exact saved weights, not a mixture of per-image best epochs and not an inference pass with the final epoch's weights. Restored original-coordinate Dice are additionally reported; the 0.90 selection/pass criterion is explicitly model-grid Dice.
+
+Updates and exposures are distinct. With six images and batch size 4, each epoch has two updates (including the final two-image batch) and one training exposure per image. Epoch **150 = 300 updates = 150 exposures/image**; its per-image results and simultaneous pass/fail are printed and saved to `comparison_300_updates.json`. If the saved one-image fit had 300 updates, that one image had 300 exposures, not 150. Continue to epoch **300 = 600 updates = 300 exposures/image** if necessary. The actual update count is checked at runtime. Other batch sizes derive their comparison epoch from the actual finite batch count. The source one-image update/exposure count is printed from its audit instead of assumed.
+
+The run always reaches its update-budget comparison (subject to the configured epoch cap); at or after that point it can stop if a single saved epoch already fitted every image on both masks at 0.90. Otherwise it runs to the cap of 300 epochs. The report states whether this simultaneous condition was ever met, its first epoch, the selected epoch/update count, total updates and actual exposures. A good mean or masks passing at different epochs is not success.
+
+The new target's `six_image_weighted/` contains `epoch_per_image.csv`, `epoch_selection.csv`, the update-comparison JSON, `best.keras`, histories, per-image table and a selection/provenance report. It remains inside the separate diagnostic tree and outside Drive publishing. Choose a new `WEIGHTED_SIX_TAG` for another attempt; keep `WEIGHTED_ONE_IMAGE_TAG` pointing at the successful source. No full training or final test is launched. Development verification uses short synthetic fits and reloads a synthetic best checkpoint to compare its output to the selected cached output; no 300-epoch retinal run or Kaggle convergence is claimed.
+
+The weighted-six update passed 313 local regression tests on 23 December 2026. Short synthetic fits verified recorded-ID enforcement, worst-image/first-tie epoch selection, exact selected-checkpoint outputs, actual update/exposure accounting and the batch-size-4 epoch-150 plan. No real 300-epoch fit, Kaggle convergence, held-out evaluation or private Drive write was performed during development.

@@ -17,9 +17,10 @@ from glaucoma.utils.drive_handoff import sha256_file
 
 
 @pytest.fixture
-def prepared(handoff,tmp_path):
+def prepared(handoff,tmp_path,request):
     run,frame,summary=handoff
     config=settings();config['input_size']=[64,64];config['smoke_epochs']=1
+    config.update(getattr(request,'param',{}))
     images=tmp_path/'images';masks=tmp_path/'masks';images.mkdir();masks.mkdir()
     # Off-center non-square ellipse, noninteger scaling and asymmetric padding.
     disc=np.zeros((73,119),np.uint8);cup=np.zeros_like(disc)
@@ -149,8 +150,8 @@ def test_notebook_preserves_original_smoke_full_test_and_handoff_cells():
         if cell['id'] not in {'rimone-10-01','rimone-10-05'}:
             assert before['source']==cell['source']
     debug=[c for c in new['cells'] if c['id'] not in originals]
-    assert len(debug)==5
-    last=next(i for i,c in enumerate(new['cells']) if c['id']=='unet-debug-six-images')
+    assert len(debug)==6
+    last=next(i for i,c in enumerate(new['cells']) if c['id']=='unet-debug-weighted-six-images')
     assert new['cells'][last+1]['id']=='rimone-10-09'
 
 
@@ -304,3 +305,55 @@ def test_weighted_trial_uses_same_initial_weights_only_after_failed_audited_fit(
     (root/'one_image_weighted/report.json').write_text(json.dumps(passed))
     with pytest.raises(ValueError,match='weights must match'):
         diagnostic.fit_debug(run,images,masks,tag='weighted_trial',kind='six_image',epochs=1,roundtrip_reviewed=True,show=False,loss_mode='cup_weighted_ce',class_weights=[1,1,5])
+
+
+@pytest.mark.parametrize('prepared',[{'batch_size':4}],indirect=True)
+def test_weighted_six_worst_epoch_checkpoint_and_update_exposure_accounting(prepared,monkeypatch):
+    import tensorflow as tf
+    run,images,masks,_,cohort=prepared
+    source='passed_weighted'
+    diagnostic.roundtrip(run,images,masks,tag=source,show=False)
+    baseline=diagnostic.fit_debug(run,images,masks,tag=source,epochs=1,roundtrip_reviewed=True,learning_rate_scale=0.1,show=False)
+    root=run/f'diagnostics/unet_v1/{source}'
+    gate=dict(baseline);gate['both_model_dice_target_met']=False
+    (root/'one_image/report.json').write_text(json.dumps(gate))
+    weighted=diagnostic.fit_debug(run,images,masks,tag=source,epochs=1,roundtrip_reviewed=True,learning_rate_scale=0.1,loss_mode='cup_weighted_ce',show=False)
+    # Synthetic passed source fixture; actual diagnostic metrics remain measured, not fabricated.
+    gate=dict(weighted);gate['both_model_dice_target_met']=True
+    (root/'one_image_weighted/report.json').write_text(json.dumps(gate))
+    before=snapshot(run);captured=[];measure=diagnostic._measure
+    def inspect(rows,ir,samples,probabilities,show=False):
+        captured.append((np.stack([sample[0] for sample in samples]),probabilities.copy()))
+        return measure(rows,ir,samples,probabilities,show=show)
+    monkeypatch.setattr(diagnostic,'_measure',inspect)
+    # Tiny synthetic budget: two updates/epoch, report at 4 updates / 2 exposures.
+    result=diagnostic.fit_debug(run,images,masks,tag='six_budget',source_tag=source,kind='six_image',epochs=3,
+        roundtrip_reviewed=True,learning_rate_scale=0.1,loss_mode='cup_weighted_ce',show=False,
+        select_best_epoch=True,require_recorded_smoke=True,comparison_updates=4)
+    destination=run/'diagnostics/unet_v1/six_budget/six_image_weighted'
+    per_epoch=pd.read_csv(destination/'epoch_per_image.csv')
+    selection=result['epoch_selection']
+    worst=per_epoch.groupby('epoch')[['disc_dice','cup_dice']].min().min(axis=1)
+    assert selection['selected_epoch']==int(worst.idxmax())
+    assert np.isclose(selection['worst_image_mask_dice'],worst.max())
+    assert selection['updates_per_epoch']==2
+    assert selection['comparison']['epoch']==2 and selection['comparison']['optimizer_updates']==4
+    assert selection['comparison']['exposures_per_image']==2
+    assert selection['total_optimizer_updates']==selection['completed_epochs']*2
+    assert selection['all_six_both_masks_same_epoch']==bool(worst.max()>=0.9)
+    assert result['image_ids']==cohort.image_id.tolist() and result['cohort_source']=='existing_smoke_record'
+    restored=tf.keras.models.load_model(destination/'best.keras',compile=False)
+    np.testing.assert_allclose(restored(captured[-1][0],training=False).numpy(),captured[-1][1],atol=1e-6)
+    # Public wrapper: 300-update comparison is epoch 150 with this exact batch size.
+    wrapped=diagnostic.weighted_six_debug(run,images,masks,source_tag=source,tag='strict_six',epochs=1,roundtrip_reviewed=True,show=False)
+    assert wrapped['epoch_selection']['planned_comparison_epoch']==150
+    assert wrapped['epoch_selection']['comparison_update_budget']==300
+    assert wrapped['class_weights']==weighted['class_weights'] and wrapped['effective_learning_rate']==0.0001
+    assert all(path.read_bytes()==value for path,value in before.items())
+    state=paths(run,'unet_v1_smoke')['state'];original=state.read_bytes();state.unlink()
+    try:
+        with pytest.raises(FileNotFoundError,match='Exact original smoke IDs required'):
+            diagnostic.weighted_six_debug(run,images,masks,source_tag=source,tag='no_reconstructed_ids',epochs=1,roundtrip_reviewed=True,show=False)
+    finally:state.write_bytes(original)
+    with pytest.raises(ValueError,match='separate'):
+        diagnostic.weighted_six_debug(run,images,masks,source_tag=source,tag=source,epochs=1,show=False)
