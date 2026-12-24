@@ -139,20 +139,27 @@ def test_roundtrip_panels_show_correct_coordinate_shapes(prepared,monkeypatch):
 def test_notebook_preserves_original_smoke_full_test_and_handoff_cells():
     root=Path(__file__).resolve().parents[1]
     path='notebooks/10_unet_segmentation.ipynb'
-    old=json.loads(subprocess.check_output(['git','show',f'f303a46:{path}'],cwd=root,text=True))
+    old=json.loads(subprocess.check_output(['git','show',f'59581e0:{path}'],cwd=root,text=True))
     new=json.loads((root/path).read_text())
-    originals={c['id']:c for c in old['cells']}
-    retained=[c for c in new['cells'] if c['id'] in originals]
-    assert [c['id'] for c in retained]==[c['id'] for c in old['cells']]
-    for cell in retained:
-        before=originals[cell['id']]
+    assert [c['id'] for c in new['cells']]==[c['id'] for c in old['cells']]
+    for before,cell in zip(old['cells'],new['cells']):
         assert {k:v for k,v in before.items() if k!='source'}=={k:v for k,v in cell.items() if k!='source'}
-        if cell['id'] not in {'rimone-10-01','rimone-10-05'}:
-            assert before['source']==cell['source']
-    debug=[c for c in new['cells'] if c['id'] not in originals]
-    assert len(debug)==6
-    last=next(i for i,c in enumerate(new['cells']) if c['id']=='unet-debug-weighted-six-images')
-    assert new['cells'][last+1]['id']=='rimone-10-09'
+        if cell['cell_type']=='code' and cell['id'] not in {'rimone-10-01','unet-debug-weighted-six-images'}:
+            source=''.join(cell['source'])
+            if cell['id'].startswith('unet-debug-'):
+                source=source.split('\n',1)[1]  # action label only
+            assert source==''.join(before['source'])
+    headings=[line for c in new['cells'] if c['cell_type']=='markdown'
+              for line in ''.join(c['source']).splitlines() if line.startswith('## ')]
+    assert [h.split('.')[0] for h in headings]==[f'## {i}' for i in range(1,9)]
+    before=next(''.join(c['source']) for c in old['cells'] if c['id']=='unet-debug-weighted-six-images')
+    after=next(''.join(c['source']) for c in new['cells'] if c['id']=='unet-debug-weighted-six-images').split('\n',1)[1]
+    assert after==before.replace('tag=WEIGHTED_SIX_TAG','tag=DEBUG_TAG').replace(
+        'epochs=WEIGHTED_SIX_EPOCHS','epochs=300 if DEBUG_EPOCHS is None else DEBUG_EPOCHS')
+    original_settings={};current_settings={}
+    exec(''.join(old['cells'][1]['source']),original_settings)
+    exec(''.join(new['cells'][1]['source']),current_settings)
+    assert original_settings['SETTINGS']==current_settings['SETTINGS']
 
 
 def test_tiny_cup_lost_by_downsampling_is_reported_and_blocks_fit(handoff,tmp_path):
@@ -411,3 +418,59 @@ def test_weighted_one_report_restore_from_drive_is_verified_and_does_not_invent_
     with pytest.raises(ValueError,match='different frozen'):
         diagnostic.restore_weighted_one_report(run,remote,source_tag='drive_tag')
     assert json.loads(destination.read_text())==report
+
+
+@pytest.mark.parametrize('mode', ['off','roundtrip','one_image','weighted_one_image','six_image','weighted_six_image'])
+def test_notebook_selects_only_one_diagnostic(mode,tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    import importlib
+    notebook=json.loads((Path(__file__).resolve().parents[1]/'notebooks/10_unet_segmentation.ipynb').read_text())
+    cells={c['id']:''.join(c['source']) for c in notebook['cells']}
+    ns={}
+    exec(cells['rimone-10-01'].replace("DIAGNOSTIC = 'off'",f'DIAGNOSTIC = {mode!r}'),ns)
+    internal=['RUN_TARGET_ROUNDTRIP','RUN_ONE_IMAGE_OVERFIT','RUN_WEIGHTED_ONE_IMAGE','RUN_DEBUG_SIX_IMAGE','RUN_WEIGHTED_SIX_IMAGE']
+    assert sum(ns[f] for f in internal)==(mode!='off')
+    calls=[]
+    def record(name):
+        def called(*args,**kwargs):
+            calls.append((name,kwargs));return {'diagnostic':name}
+        return called
+    stub=SimpleNamespace(roundtrip=record('roundtrip'),fit_debug=record('fit'),weighted_six_debug=record('weighted_six'))
+    monkeypatch.setattr(importlib,'reload',lambda module:stub)
+    monkeypatch.setattr(diagnostic,'stage_weighted_six_evidence',lambda *a,**k:[])
+    report=tmp_path/'diagnostics/unet_v1/source/one_image_weighted/report.json'
+    report.parent.mkdir(parents=True);report.write_text('{}')
+    ns.update(Path=Path,RUN_DIR=tmp_path,image_root=tmp_path/'images',mask_root=tmp_path/'masks',
+              WEIGHTED_ONE_IMAGE_TAG='source',DEBUG_TAG='new',DEBUG_LR_SCALE=0.1,
+              ROUNDTRIP_REVIEWED=True,DEBUG_IMAGE_ID='fixed_train_id',DEBUG_EPOCHS=300)
+    for cell in notebook['cells']:
+        if cell['cell_type']=='code' and cell['id'].startswith('unet-debug-'):
+            exec(''.join(cell['source']),ns)
+    assert len(calls)==(mode!='off')
+    if mode=='off':return
+    name,kwargs=calls[0]
+    if mode=='roundtrip':assert name=='roundtrip' and kwargs['image_id']=='fixed_train_id'
+    elif mode=='weighted_six_image':
+        assert name=='weighted_six' and kwargs['source_tag']=='source' and kwargs['tag']=='new' and kwargs['epochs']==300
+    else:
+        assert name=='fit' and kwargs['image_id']=='fixed_train_id'
+        assert kwargs['learning_rate_scale']==0.1 and kwargs['epochs']==300
+        assert kwargs['kind']==('six_image' if mode=='six_image' else 'one_image')
+        if mode=='weighted_one_image':assert kwargs['loss_mode']=='cup_weighted_ce'
+
+
+@pytest.mark.parametrize('mode',['roundtrip','one_image','weighted_one_image','six_image','weighted_six_image'])
+@pytest.mark.parametrize('flag',['RUN_SMOKE_TEST','RUN_FULL_TRAINING','RUN_FINAL_TEST','SHOW_TEST_OVERLAYS','SHOW_PRIVATE_OVERLAYS','SHOW_HISTORY','PUBLISH_TO_DRIVE'])
+def test_notebook_settings_reject_conflicts_before_restore(mode,flag):
+    notebook=json.loads((Path(__file__).resolve().parents[1]/'notebooks/10_unet_segmentation.ipynb').read_text())
+    source=''.join(notebook['cells'][1]['source']).replace("DIAGNOSTIC = 'off'",f'DIAGNOSTIC = {mode!r}')
+    source=source.replace(f'{flag} = False',f'{flag} = True')
+    with pytest.raises(ValueError,match='isolated diagnostics'):
+        exec(source,{})
+
+
+def test_notebook_unknown_diagnostic_rejected_before_restore():
+    notebook=json.loads((Path(__file__).resolve().parents[1]/'notebooks/10_unet_segmentation.ipynb').read_text())
+    source=''.join(notebook['cells'][1]['source']).replace("DIAGNOSTIC = 'off'","DIAGNOSTIC = 'typo'")
+    with pytest.raises(ValueError,match='Unknown DIAGNOSTIC'):
+        exec(source,{})

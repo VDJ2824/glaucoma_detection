@@ -21,24 +21,23 @@ Seed 42 and `validation_fraction=0.15` split **only those 307 training images** 
 - Selection: maximize validation mean of hard-argmax full-disc Dice and cup Dice, equally weighted per image in the padded network grid. First best epoch wins. Early stopping patience 8; learning rate halves after 3 non-improving validation epochs, minimum 1e-6. Selection uses no test pixels. Loss/metrics are registered for [Keras serialization](https://www.tensorflow.org/guide/keras/serialization_and_saving).
 - Prediction rule: fixed argmax; no class threshold search or postprocessing/component filtering. Remove padding, restore classes with nearest-neighbor resizing, and evaluate in original coordinates. Validation checkpoint scores and final original-coordinate scores need not match.
 
-## Kaggle sequence and flags
+## Kaggle sequence and controls
 
-Enable the existing `RCLONE_CONFIG` Secret checkbox for Notebook 10 and attach the same authorized extracted research folders. Leave `RIMONE_IMAGE_ROOT=None` and `RIMONE_MASK_ROOT=None` for your named attachment, or set both explicit paths. Keep `KAGGLE_RUN_NAME='rimone_seg_v1'`, `EXPERIMENT_NAME='unet_v1'`, the notebook's reviewed pinned revision and configured Drive folder. The code prepares a missing rclone only when a transfer is requested. Use the runtime's working TensorFlow; the implementation was tested locally with TensorFlow 2.20.0. Kaggle/Python 3.13 with 2.21 uses the same public APIs, but no live 2.21/Kaggle run was performed during implementation.
+Enable the existing Base64 `RCLONE_CONFIG` Secret checkbox for Notebook 10 and attach the authorized RIM-ONE DL research folders. Keep `RIMONE_IMAGE_ROOT=None` and `RIMONE_MASK_ROOT=None` for named-attachment discovery, or provide both explicit extracted roots. Keep the notebook's pinned checkout and configured private Drive folder. No real Kaggle/Drive run was performed for this notebook wiring change.
 
-Run notebook sections in numerical order. Every scientific/restore/save flag defaults False.
+Run the eight sections in order: **1 Settings → 2 Kaggle checkout/runtime → 3 Restore/input roots → 4 optional new preparation → 5 selected diagnostic → 6 optional smoke/full training → 7 optional history/final test → 8 optional Drive save**. No fitting, final test or publishing is enabled by default. `DIAGNOSTIC='off'` leaves all diagnostics idle. Internal flags are derived in Settings before restore/input resolution. Rerun Settings and the diagnostic guard/import cell whenever changing the mode; do not edit internal flags.
 
-| Stage | Enable | Keep disabled | Cells/sections to run |
-|---|---|---|---|
-| Restore and prepare | `RUN_KAGGLE_SETUP`, `RESTORE_SESSION09`, `ACCEPT_REFERENCE_EXCLUSIONS`, `PREPARE_EXPERIMENT` | Both training flags, `RUN_FINAL_TEST`, `PUBLISH_TO_DRIVE` | 1 settings → 2 checkout → 3 restore → 4 freeze; read 5 model explanation |
-| Smoke | Above plus `RUN_SMOKE_TEST`, optionally `SHOW_PRIVATE_OVERLAYS` | `RUN_FULL_TRAINING`, `RUN_FINAL_TEST` | Through 6 smoke; inspect target result and training contours |
-| Full training, same kernel | `RUN_FULL_TRAINING`, optionally `SHOW_HISTORY` | Set `RUN_SMOKE_TEST=False`; keep `RUN_FINAL_TEST=False` | Run 7 full training → 8 history. Do not rerun a completed fitting cell |
-| Final evaluation, same kernel | `RUN_FINAL_TEST`, optionally `SHOW_PRIVATE_OVERLAYS` | Both training flags | 9 final test; inspect reported coverage and denominator |
-| Drive save/retry | `PUBLISH_TO_DRIVE` | Training/evaluation need not be enabled | Only 10 final save; reuse existing local artifacts |
-| Fresh-kernel evaluation/review | `RUN_KAGGLE_SETUP`, `RESTORE_SESSION09`, `RESTORE_TRAINED_RUN`, `ACCEPT_REFERENCE_EXCLUSIONS`; optionally `RUN_FINAL_TEST` if not already evaluated | Both training flags, `PREPARE_EXPERIMENT` | 1–3 restore → skip fitting → 9 optional final test → 10 save |
+| Work | Settings | Cells to run |
+|---|---|---|
+| Restore existing experiment | `RUN_KAGGLE_SETUP=True`, `RESTORE_SESSION09=True`, `RESTORE_TRAINED_RUN=True`, `ACCEPT_REFERENCE_EXCLUSIONS=True`; `PREPARE_EXPERIMENT=False` | Settings → checkout/runtime → restore; skip preparation |
+| Prepare NEW experiment | Explicit `PREPARE_EXPERIMENT=True`, reviewed exclusion policy and session 09 | Sections 1–4; preparation never runs merely because a diagnostic is selected |
+| Diagnostics | One `DIAGNOSTIC` value; normal smoke/full/test/plot/publishing flags False | Section 5 guard/import → selected action only |
+| Original smoke | `DIAGNOSTIC='off'`, `RUN_SMOKE_TEST=True` | Section 6 original smoke cell; optional private contours |
+| Full training | `DIAGNOSTIC='off'`, `RUN_FULL_TRAINING=True`; smoke/test disabled | Section 6 full-training cell; frozen assignments/settings |
+| History/final evaluation | `DIAGNOSTIC='off'`; explicitly enable `SHOW_HISTORY` or `RUN_FINAL_TEST` as needed | Section 7; held-out evaluation is never diagnostic work |
+| Production Drive save/retry | `DIAGNOSTIC='off'`, `PUBLISH_TO_DRIVE=True` | Section 8 only; reuse existing local artifacts, no refitting |
 
-The smoke experiment selects six seeded valid training images (configurable 4–8), disables augmentation, and attempts up to 100 epochs. It then measures Dice on those training examples with the final smoke weights. `overfit_target_met` reports whether mean disc/cup Dice reached 0.90; reaching the epoch limit is not treated as passing. Review contours and loss before proceeding if the target is missed. Running both training flags together refuses the full run if that current smoke attempt did not pass. Smoke histories/model/transform records use `unet_v1_smoke` paths and never replace the full model or enter its Drive handoff. An old smoke directory is also protected against overwrite; use a new experiment name for another attempt.
-
-Locally, use the existing research dependencies, set both explicit image/mask roots, keep `RUN_KAGGLE_SETUP=False`, and use the original local Notebook 09 run artifacts under `LOCAL_ARTIFACT_ROOT/runs/rimone_seg_v1`. Leave Drive restore/publish flags False when Kaggle Secrets/cloud access is unavailable. All fitting/evaluation remains separately opt-in.
+The original smoke path still selects six seeded valid TRAIN images (configurable 4–8), disables augmentation and uses up to the saved 100 epochs. Its measured mean disc/cup target remains 0.90, without assuming success. Original smoke/full artifacts, checkpoint selection, overwrite protection, final-test coverage and transfer-only retries are unchanged. Local research uses explicit roots and the original local handoffs; leave Kaggle setup and Drive flags off when unavailable.
 
 ## Artifacts and run protection
 
@@ -77,141 +76,63 @@ Synthetic checks exercise class conversion, paired augmentation, nearest-neighbo
 
 A read-only live check of the configured private Drive on 21 December 2026 successfully restored and checksum/hash-verified the actual session 09 and its two declared metadata files. The original manifest had 485 rows and exactly the five expected exclusions; the fixed image-level split produced 260 train, 47 validation and 173 test assignments. The check used temporary local staging, fetched no raw images/masks, and made no remote writes. The local full suite passed 291 tests. Kaggle execution, real-data smoke convergence, baseline training and held-out segmentation performance remain unverified until explicitly run by the researcher.
 
-## Training-only debugging before the existing smoke cell
+## Training-only diagnostic controls
 
-Notebook 10 now has section **5a**, immediately before the original section 6 smoke test. No baseline architecture, loss, optimizer, geometry, normal smoke/full-training cell, final-test cell or Drive publisher is changed. All debug flags default False. Existing settings and assignments are read and hash-verified; do not regenerate them for a diagnostic run. Keep this notebook private when displaying references/predictions.
+Restore the existing run with `PREPARE_EXPERIMENT=False`. Diagnostics use its frozen settings and TRAIN assignments. Set `DIAGNOSTIC`, rerun Settings and the **Diagnostic guard / round-trip** cell, then run only the action cell listed below. All normal smoke/full/test, normal plot and publishing flags must stay off. No mode automatically launches another mode. The guard/import cell reloads the checked-out helpers; it only runs a round trip when that mode is selected.
 
-For a fresh Kaggle kernel, use the updated notebook's published source pin and enable the existing Base64 Secret. Set:
+| DIAGNOSTIC | Required settings/evidence | Action cell after guard/import |
+|---|---|---|
+| `off` | none | none |
+| `roundtrip` | `DEBUG_IMAGE_ID`, `DEBUG_TAG` | Diagnostic guard / round-trip |
+| `one_image` | same image/tag as reviewed round trip; `ROUNDTRIP_REVIEWED=True`; epochs/LR | Baseline one-image |
+| `weighted_one_image` | failed audited baseline; same image/tag, seed, epochs and LR; `DEBUG_CLASS_WEIGHTS` | Weighted one-image |
+| `six_image` | passed matching one-image and reviewed round trip under `DEBUG_TAG`; matching `DEBUG_SIX_LOSS_MODE`, weights/LR | Generic six-image |
+| `weighted_six_image` | passed `WEIGHTED_ONE_IMAGE_TAG`, reviewed source round trip, original six-ID smoke record; new output `DEBUG_TAG`; LR scale 0.1; up to 300 epochs | Dedicated weighted six-image |
+
+**Immediate small-cup walkthrough:** restore `rimone_seg_v1` / `unet_v1` with preparation off. Set `DEBUG_IMAGE_ID='r3_N-74-L_left_half'`, a fresh `DEBUG_TAG` (for example `small_cup_lr01_v1`), `DEBUG_EPOCHS=300`, `DEBUG_LR_SCALE=0.1`. Select `roundtrip` and inspect the overlay, cup retention, class counts, Dice and vCDR difference. A vanished cup or shifted/clipped/rectangular restored reference must be investigated before fitting. Then select `one_image`, keep the same image/tag/budget/LR, and set `ROUNDTRIP_REVIEWED=True`. Only if either mask fails, select `weighted_one_image` with the same evidence, image/tag, seed, LR and 300-epoch budget and the existing `[1,1,4]` weights. Rerun Settings and guard/import after each mode change; run only that mode's fitting cell. Do not enable a six-image mode for this single-cup comparison.
+
+**Evidence and geometry:** reference masks go through the real loader, letterbox and original-coordinate restoration; target IDs are background 0, rim 1, cup 2, and full disc is rim OR cup. Outputs live under `diagnostics/<experiment>/<DEBUG_TAG>/`, with separate `one_image`, `one_image_weighted`, `six_image` and `six_image_weighted` folders. Existing fits are never overwritten. A new LR comparison needs a new tag and round-trip review. Generic six-image checks use recorded IDs or the existing seeded selection and require the matching passed one-image loss/LR/weights.
+
+**Post-update audit:** one forward pass immediately after each optimizer update on the exact frozen training tensor supplies cached hard labels, pixel counts, manual disc/cup Dice, restoration and panels. No checkpoint reload or second final evaluation is used. The ordinary Keras epoch Dice aggregates hard pre-update forwards; the baseline loss uses soft Dice. Inspect the per-image post-update curves; falling combined loss alone is not success. Weighted fallback changes only the diagnostic loss to true-class-weighted sparse CE, normalized by pixel weights, and verifies matching initial weights. Production architecture/loss/settings remain unchanged.
+
+**Dedicated weighted six-image:** automatic report-only Drive restoration and explicit attached evidence paths remain supported. The exact original smoke record is still required; missing evidence stops training rather than inventing IDs. `DEBUG_TAG` must differ from the successful source tag. `DEBUG_EPOCHS=None` means 300 here. The helper enforces scale 0.1 / effective LR 0.0001, same weights/seed and augmentation off. Per-epoch selection maximizes the worst of all 12 hard disc/cup Dice, first tie; `best.keras`, tables and overlays refer to the same selected output. With batch size 4, epoch 150 is 300 updates/150 exposures per image; continue up to 300 epochs if needed for 300 exposures/600 updates. Mean Dice cannot establish simultaneous success.
+
+Panels are private notebook output only. Diagnostic/smoke artifacts are not included in the normal production Drive save; `/tmp` can disappear. Preserve the needed evidence privately before ending a runtime. No diagnostic reads test pixels or authorizes a production change automatically.
+
+### Immediate single-small-cup run
+
+In section 1 use:
 
 ```python
 RUN_KAGGLE_SETUP = True
 RESTORE_SESSION09 = True
-RESTORE_TRAINED_RUN = True  # restore the saved session 10 config and frozen assignments
+RESTORE_TRAINED_RUN = True
 ACCEPT_REFERENCE_EXCLUSIONS = True
-PREPARE_EXPERIMENT = False  # preserve the existing config, source revision and splits
-RUN_TARGET_ROUNDTRIP = True
-RUN_ONE_IMAGE_OVERFIT = False
-RUN_DEBUG_SIX_IMAGE = False
-ROUNDTRIP_REVIEWED = False
-DEBUG_IMAGE_ID = None       # fixed first recorded/seeded smoke TRAIN image
-DEBUG_TAG = 'debug_v1'
-DEBUG_EPOCHS = None         # saved smoke_epochs; override only for a new debug attempt
-RUN_SMOKE_TEST = RUN_FULL_TRAINING = RUN_FINAL_TEST = False
-SHOW_TEST_OVERLAYS = SHOW_PRIVATE_OVERLAYS = SHOW_HISTORY = False
-PUBLISH_TO_DRIVE = False
-```
-
-If the frozen run is already present in the current runtime, restore flags can remain False. In a new kernel, `RESTORE_TRAINED_RUN` can restore a published `prepared` session too; no full training is required. It restores declared artifacts and can include full model weights if previously published, but diagnostics never load them. Do not set `PREPARE_EXPERIMENT=True` against an older frozen config just because this notebook uses a newer helper pin. `EXPERIMENT_NAME` and `KAGGLE_RUN_NAME` must match the original run.
-
-Cell order:
-
-1. Run settings, checkout/imports and section 3 restore/current-root resolution. Skip section 4 preparation. Read section 5's unchanged model explanation.
-2. In **5a**, run the round-trip cell. It exercises `load_sample()` and the real `make_dataset(..., augment=False)` path and checks their tensors agree. It prints the TRAIN ID; dimensions/resizing/padding; float32 RGB range; int32 sparse target shape/IDs; all class counts before/after resizing; perfect-target existing loss; and restored disc/cup Dice and signed/absolute vCDR difference. It uses the actual argmax and `inverse_classes()` inference path, not an alternative restoration. Inspect the three panels. A vanished cup blocks fitting; any visible shift/clipping/box-shaped reference boundary requires investigation, not a guessed correction.
-3. Once reviewed, set `ROUNDTRIP_REVIEWED=True` and `RUN_ONE_IMAGE_OVERFIT=True`, leave the six-image and all normal training/test flags False, and run the one-image cell. It creates a fresh existing U-Net with the saved seed, dimensions, filters, unchanged loss and Adam learning rate. No augmentation, validation or test inputs are used. Inspect separate disc/cup scores and contours in model and original coordinates, predicted pixel counts, cup component count, foreground in padding, probability on the reference cup and learning curves. Completing epochs is not proof of overfit.
-4. Only if BOTH one-image model-resolution Dice meet the saved target (normally 0.90), set `RUN_ONE_IMAGE_OVERFIT=False` and `RUN_DEBUG_SIX_IMAGE=True`, then run the six-image debug cell. It uses the original saved smoke IDs when available, otherwise the exact original sample procedure on frozen assignments with its saved seed. An incompatible smoke record stops. The same six examples are freshly fitted with augmentation off and per-image disc/cup metrics; every failed/empty cup remains visible. The original section 6 cell stays disabled and its artifacts are untouched.
-5. Stop for evidence review. Do not run full training, final evaluation or Drive publishing during diagnostics. Guards reject combining diagnostics with those execution/plot flags. No target mask is corrected and no loss, threshold, architecture or interpolation method is automatically changed.
-
-Diagnostic artifacts live only under `diagnostics/<EXPERIMENT_NAME>/<DEBUG_TAG>/` within the existing temporary run. `roundtrip.json` contains reference geometry/contract evidence; `one_image/` and `six_image/` contain their own selected IDs, settings, history, per-image table, report and diagnostic-only model. Panels are notebook output only. The publisher's fixed allowlist excludes this entire tree. Original full/smoke files, frozen manifests, config and session handoffs are preserved. Fit directories cannot be overwritten: retain an earlier failed attempt and use a new `DEBUG_TAG`, repeating the round trip and its review before another fit.
-
-Interpretation: a good perfect-target round trip with a bad one-image fit points to learning/targets/loss-contract or class-balance evidence to inspect, rather than justifying a geometry change. Fragmented/rectangular predictions already present at model resolution originate before restoration. Good model-grid predictions but distorted original-coordinate output focus attention on restoration or plotting. Contours include the image border for all-foreground predictions, so an all-rim prediction is explicitly visible as a rectangle rather than silently omitted. Component counts are diagnostic only; no component filtering is applied.
-
-Development checks used synthetic off-centre non-square references with noninteger resizing/padding, an intentionally vanishing tiny cup, real sparse loss/dataset paths, isolated one-/six-image synthetic fits, source-file preservation, training-only selection and execution guards. A read-only check also used one local archive TRAIN image selected from the actual frozen Drive assignments: target IDs/cup retention and the perfect-target original-coordinate agreement were healthy. This check establishes neither that every target is correct nor that the reported smoke model learned correctly. Per-image identifiers, retinal panels and raw data were not committed. No actual retinal model was fitted, no held-out test pixels were accessed, no Drive data was written, and no Kaggle/GPU execution occurred during development. Actual one-image convergence and the reported six-image model failure still require the researcher's opt-in Kaggle diagnostics.
-
-The diagnostic update passed the full 302-test local regression suite on 22 December 2026. Its own flags display the private diagnostic panels; leave normal `SHOW_PRIVATE_OVERLAYS=False` so the later baseline plotting cell does not load another model or validation images. No change to geometry, loss or architecture was justified by the checked perfect-target round trip. One-/six-image real-data fitting still needs the opt-in Kaggle run.
-
-### Retry the one-image diagnostic at a lower learning rate
-
-A file-exists error intentionally protects the previous attempt. Do not delete its files or edit the frozen baseline `SETTINGS['learning_rate']`. The diagnostic-only `DEBUG_LR_SCALE` defaults to `1.0` (unchanged saved rate). To compare one-tenth of that rate, use the updated notebook with:
-
-```python
-DEBUG_TAG = 'debug_lr_0p1_v1'  # new name; retain debug_v1 and its evidence
-DEBUG_LR_SCALE = 0.1          # saved 0.001 becomes diagnostic Adam LR 0.0001
-RUN_TARGET_ROUNDTRIP = True
-ROUNDTRIP_REVIEWED = False
-RUN_ONE_IMAGE_OVERFIT = False
-RUN_DEBUG_SIX_IMAGE = False
-```
-
-Run the round-trip cell for this new tag, inspect it, then set `ROUNDTRIP_REVIEWED=True` and `RUN_ONE_IMAGE_OVERFIT=True` and run only the one-image cell. Keep the original smoke/full/final-test/publishing flags off. `DEBUG_EPOCHS` remains an independent diagnostic setting; the saved image, seed, targets, architecture and loss remain unchanged. The helper copies saved settings in memory and records both the original and effective learning rates in its own settings/report JSON. It never changes the baseline config. A six-image diagnostic under that tag must use the same scale as its passed one-image diagnostic. Each fit directory is still protected: use another new tag for another attempt. A reduced learning rate is a controlled comparison, not evidence that it will improve convergence.
-
-You can keep the current Kaggle runtime and its existing local diagnostic files. After the updated pinned checkout/import setup, the diagnostic guard/import cell reloads the helper so an older cached function does not reject the new LR argument. In an already restored runtime, session restore flags can remain False. Run the guard/round-trip cell before the fit cell; no runtime reset, file deletion or baseline configuration edit is needed.
-
-### Post-update prediction audit and optional cup-weighted loss
-
-Use a **new `DEBUG_TAG`** (for example `debug_postupdate_v1`) for this audit; older reports without its post-update verification cannot authorize a weighted trial. Preserve the current LR scale when comparing losses. Keep `RUN_FULL_TRAINING`, `RUN_FINAL_TEST`, `SHOW_TEST_OVERLAYS`, the normal smoke flag and Drive publishing False.
-
-The one-image diagnostic freezes the exact real-loader RGB/label tensor and feeds that constant batch to the unchanged baseline U-Net. After **each optimizer update**, a callback performs one inference forward on that same tensor. The final captured probabilities are reused for hard argmax, class counts, manual numpy Dice, padding reversal, overlays and final loss computation. There is no checkpoint reload, `predict()` call or second final `evaluate()` pass. The report records model identity, optimizer iteration, input/target/output hashes and agreement between independent numpy Dice and the existing Keras Dice functions. This is runtime provenance, not evidence of convergence.
-
-`post_update_hard_dice.csv` is appended after each update, per image, and includes optimizer iteration, hard disc/cup Dice and predicted cup pixels. Epoch CSV/history also include `post_update_disc_dice` and `post_update_cup_dice`. The diagnostic plots use those post-update hard curves. The existing Keras `disc_dice` and `cup_dice` are already **hard argmax** metrics; epoch logs aggregate outputs from training forward passes made before their corresponding updates. The soft Dice calculation belongs to the baseline loss, not those logged metrics. A falling baseline combined loss alone does not establish a better hard cup mask.
-
-Run settings/checkout/restore with `PREPARE_EXPERIMENT=False`, then section 5a in this order:
-
-1. `RUN_TARGET_ROUNDTRIP=True`; inspect the fixed TRAIN target and restoration, then set `ROUNDTRIP_REVIEWED=True`.
-2. `RUN_ONE_IMAGE_OVERFIT=True`, `RUN_WEIGHTED_ONE_IMAGE=False`; run the audited baseline one-image cell. Inspect final per-image hard Dice and its audit. No full training or held-out images are used.
-3. Only if either hard mask still fails the saved target, set `RUN_ONE_IMAGE_OVERFIT=False`, `RUN_WEIGHTED_ONE_IMAGE=True`, and `DEBUG_CLASS_WEIGHTS=[1.0,1.0,4.0]`. Run the new weighted one-image cell. It requires a failed audited baseline on the same tag, image, frozen config and LR scale. It starts fresh with the same seed, verifies identical initial network weights, and keeps Adam, LR, architecture, image and augmentation-off inputs fixed. It replaces only the **diagnostic** loss with sparse pixel cross-entropy weighted by true class and normalized by the sum of pixel weights per image. Cup errors have 4× the relative weight of background/rim errors; no soft Dice term is added in this trial. No weights are selected from test results and improvement is not assumed.
-4. If BOTH weighted one-image hard masks pass, disable its flag, set `RUN_DEBUG_SIX_IMAGE=True` and `DEBUG_SIX_LOSS_MODE='cup_weighted_ce'`, retaining the same class weights and LR scale. Run the six-image diagnostic. For a passed baseline one-image fit, use `DEBUG_SIX_LOSS_MODE='baseline'` instead. The fixed TRAIN cohort and per-image hard checks remain mandatory before proposing any production change.
-
-Weighted outputs go to `one_image_weighted/` and `six_image_weighted/`, alongside rather than over the baseline diagnostic folders. The model settings, loss mode, class weights and initial-weight hash are recorded. Existing fit directories still cannot be overwritten. All debug outputs remain outside the production/Drive allowlist. The production factory, combined loss, checkpoint selection and final-test workflow are unchanged. These new checks were exercised with synthetic inputs only during implementation; actual post-update masks and weighted-loss convergence require the opt-in Kaggle run.
-
-The post-update/weighted diagnostic update passed 312 local regression tests on 23 December 2026. Tests verified a single final cached forward as the source of metrics/counts/panels, no reload or second evaluation, manual/Keras hard Dice agreement, weighted-CE arithmetic/serialization, matching initial weights and input tensors, fallback eligibility, and original-artifact preservation. No real retinal fitting or held-out evaluation was run; no production setting or private Drive data was changed.
-
-### Dedicated weighted six-image exposure comparison
-
-`RUN_WEIGHTED_SIX_IMAGE=False` is a new, separate opt-in flag. It reuses the multi-image `fit_debug()` path with per-epoch worst-image checkpoint selection. It does not replace the original smoke test, the earlier generic six-image diagnostic or any production setting.
-
-Keep the existing Kaggle runtime/files when possible. Two local evidence sources must exist: the actual successful weighted one-image tag (`one_image_weighted/report.json` plus its round-trip evidence), and the original smoke record `metrics/<EXPERIMENT_NAME>_smoke/training.json`. The latter supplies the exact six returned TRAIN IDs; this mode refuses seeded reconstruction or a missing/ambiguous record. Those diagnostic/smoke files were not included in normal Drive publishing, so a fresh runtime may need their original private files attached/staged. Do not fabricate replacements.
-
-Use these settings after the normal pinned checkout/import and restored frozen config/assignments (leave preparation off):
-
-```python
 PREPARE_EXPERIMENT = False
-RUN_TARGET_ROUNDTRIP = False
-RUN_ONE_IMAGE_OVERFIT = RUN_WEIGHTED_ONE_IMAGE = False
-RUN_DEBUG_SIX_IMAGE = RUN_SMOKE_TEST = False
-RUN_WEIGHTED_SIX_IMAGE = True
-WEIGHTED_ONE_IMAGE_TAG = 'YOUR_ACTUAL_SUCCESSFUL_WEIGHTED_TAG'
-WEIGHTED_SIX_TAG = 'weighted_six_v1'  # new tag, different from source
-WEIGHTED_SIX_EPOCHS = 300
+KAGGLE_RUN_NAME = 'rimone_seg_v1'
+EXPERIMENT_NAME = 'unet_v1'
+DIAGNOSTIC = 'roundtrip'
+DEBUG_IMAGE_ID = 'r3_N-74-L_left_half'
+DEBUG_TAG = 'small_cup_lr01_v1'  # choose an unused tag
+DEBUG_EPOCHS = 300
 DEBUG_LR_SCALE = 0.1
-ROUNDTRIP_REVIEWED = True           # the source round trip was already inspected
-RUN_FULL_TRAINING = RUN_FINAL_TEST = False
-SHOW_TEST_OVERLAYS = SHOW_PRIVATE_OVERLAYS = SHOW_HISTORY = False
-PUBLISH_TO_DRIVE = False
+ROUNDTRIP_REVIEWED = False
 ```
 
-Run sections 1–3 to configure checkout/imports/current roots (restore only needed existing files); skip section 4 preparation. Run the section 5a diagnostic guard/import cell, leave the earlier one-/six-image fitting cells disabled, then run the new **weighted-six** cell immediately before the original smoke section. Class weights and seed are read from the passed source experiment; the new mode enforces weighted sparse CE, LR scale 0.1 / effective LR 0.0001, identical seeded initial network weights, a fresh U-Net and no augmentation. The generic `DEBUG_CLASS_WEIGHTS` and `DEBUG_SIX_LOSS_MODE` do not override this source. Old source artifacts remain unchanged.
+Leave standard smoke/full training, final testing, plots and publishing disabled. Run the first four code cells: Settings, checkout/runtime, restore/roots, preparation (a no-op with preparation off). Then run **Diagnostic guard / round-trip**. The ID must be in the restored frozen TRAIN assignments; the helper rejects otherwise.
 
-After each complete epoch, all six references are scored together using hard argmax in the model grid from the final post-update output. The epoch score is the **minimum of all 12 disc/cup Dice values**. Save `best.keras` only when that worst score strictly improves; the first best tie is retained. The per-image table and both-coordinate overlays use the cached prediction from those exact saved weights, not a mixture of per-image best epochs and not an inference pass with the final epoch's weights. Restored original-coordinate Dice are additionally reported; the 0.90 selection/pass criterion is explicitly model-grid Dice.
+After reviewing the reference/restored contours and cup retention, change only `DIAGNOSTIC='one_image'` and `ROUNDTRIP_REVIEWED=True`. Rerun Settings → diagnostic guard/import → **Baseline one-image**. Do not rerun restore or preparation in the same initialized kernel. This is a fresh baseline fit, 300 epochs at effective LR 0.0001, augmentation off.
 
-Updates and exposures are distinct. With six images and batch size 4, each epoch has two updates (including the final two-image batch) and one training exposure per image. Epoch **150 = 300 updates = 150 exposures/image**; its per-image results and simultaneous pass/fail are printed and saved to `comparison_300_updates.json`. If the saved one-image fit had 300 updates, that one image had 300 exposures, not 150. Continue to epoch **300 = 600 updates = 300 exposures/image** if necessary. The actual update count is checked at runtime. Other batch sizes derive their comparison epoch from the actual finite batch count. The source one-image update/exposure count is printed from its audit instead of assumed.
+If either mask fails, change only `DIAGNOSTIC='weighted_one_image'`. Rerun Settings → guard/import → **Weighted one-image**. Keep the same image, tag, seed, LR, 300-epoch budget and existing class weights `[1,1,4]`. The helper requires the failed audited baseline and reviewed round trip; successful weighted convergence is not presumed. It verifies the same initialization and leaves production settings untouched. Existing fit folders cannot be overwritten; a new comparison needs a new tag and its own baseline/round-trip evidence.
 
-The run always reaches its update-budget comparison (subject to the configured epoch cap); at or after that point it can stop if a single saved epoch already fitted every image on both masks at 0.90. Otherwise it runs to the cap of 300 epochs. The report states whether this simultaneous condition was ever met, its first epoch, the selected epoch/update count, total updates and actual exposures. A good mean or masks passing at different epochs is not success.
+### Weighted-six evidence and private persistence
 
-The new target's `six_image_weighted/` contains `epoch_per_image.csv`, `epoch_selection.csv`, the update-comparison JSON, `best.keras`, histories, per-image table and a selection/provenance report. It remains inside the separate diagnostic tree and outside Drive publishing. Choose a new `WEIGHTED_SIX_TAG` for another attempt; keep `WEIGHTED_ONE_IMAGE_TAG` pointing at the successful source. No full training or final test is launched. Development verification uses short synthetic fits and reloads a synthetic best checkpoint to compare its output to the selected cached output; no 300-epoch retinal run or Kaggle convergence is claimed.
+The dedicated `weighted_six_image` mode still requires the original six TRAIN IDs in `metrics/<EXPERIMENT_NAME>_smoke/training.json`; no missing record is fabricated. Keep `WEIGHTED_ONE_IMAGE_TAG` as the passed source, use `DEBUG_TAG` for a distinct new destination, and `DEBUG_EPOCHS=300` (or None for 300). This change intentionally does not relax the existing cohort, review, hash or success checks.
 
-The weighted-six update passed 313 local regression tests on 23 December 2026. Short synthetic fits verified recorded-ID enforcement, worst-image/first-tie epoch selection, exact selected-checkpoint outputs, actual update/exposure accounting and the batch-size-4 epoch-150 plan. No real 300-epoch fit, Kaggle convergence, held-out evaluation or private Drive write was performed during development.
-
-### Restore downloaded evidence without rebuilding directories manually
-
-The weighted-six cell now accepts explicit file paths and stages verified JSON copies into the layout the helper expects:
-
-```python
-WEIGHTED_ONE_IMAGE_TAG = 'debug_postupdate_v1_1'
-WEIGHTED_ONE_REPORT_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/unet_v1_debug_postupdate_v1_1_report.json'
-WEIGHTED_ROUNDTRIP_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/roundtrip.json'
-ORIGINAL_SMOKE_RECORD_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/training.json'
-```
-
-Use the actual mounted paths (Kaggle's Copy Path action can help), not these placeholders. Leave each path `None` if that evidence already exists in the expected local run. After restoring the frozen config/assignments and running the updated diagnostic guard/import cell, run the weighted-six cell. It validates supplied config/split hashes, the passed weighted-one result, and the original six-ID smoke record; copies bytes into the writable `/tmp` run; and lists all remaining missing files before training. It neither modifies the attached inputs nor overwrites differing existing evidence. Only existing original metadata is accepted: the downloaded one-image report cannot supply the other five original smoke IDs. If the round-trip or original smoke record was not retained, recover those files from the prior runtime/private outputs first; no missing results or cohort assignments are fabricated. This staging does not upload to Drive or retrain the single image.
-
-### Automatically restore the weighted-one report from Drive
-
-The weighted-six cell now defaults `RESTORE_WEIGHTED_ONE_FROM_DRIVE=True`. When its local source report is missing and `WEIGHTED_ONE_REPORT_FILE=None`, it uses the existing Base64-authenticated transport to read:
+With `RESTORE_WEIGHTED_ONE_FROM_DRIVE=True`, a missing local weighted-one report is fetched and verified from the existing report-only location:
 
 ```text
 gdrive:artifacts/runs/<RUN_NAME>/metrics/diagnostic_reports/<EXPERIMENT_NAME>/<WEIGHTED_ONE_IMAGE_TAG>/one_image_weighted/report.json
 ```
 
-This is the exact location used by the standalone report-save snippet. Set the actual successful source tag, keep the explicit report-file override `None`, and run the updated checkout/import setup, diagnostic guard/import cell and weighted-six cell. rclone copy/check and byte comparison verify the report, its saved config/split fingerprints and passed audited result are validated, and it is staged under the original local diagnostic layout. Existing local evidence is reused; different existing evidence is never overwritten. Set the restore flag False to work entirely with local/attached evidence instead.
-
-The report must have been successfully saved by the earlier snippet. If it is absent, the error names its exact Drive path; the notebook never reports a successful restore on failure. This is a report-only read, not a new Drive upload or retraining operation. It does not recover an unsaved round-trip report or the original six-ID smoke record: those missing dependencies are still listed before training, with no fabricated cohort fallback. The update was checked with mocked Drive copy/check, correct staging, missing remote reports, mismatched provenance, and disabled notebook defaults.
+`WEIGHTED_ONE_REPORT_FILE`, `WEIGHTED_ROUNDTRIP_FILE` and `ORIGINAL_SMOKE_RECORD_FILE` still accept explicit original attached JSON paths. The existing staging helper validates provenance and refuses conflicting local evidence. A weighted-one report contains only one ID and cannot replace the original six-ID record. Unsaved `/tmp` diagnostic evidence cannot be restored merely from a production session; retain it privately before ending the runtime. The normal section 8 publisher still excludes diagnostics and smoke artifacts. This UI-only update adds neither automatic diagnostic uploads nor new transfer formats.
