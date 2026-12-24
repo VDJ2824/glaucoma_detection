@@ -469,3 +469,23 @@ def stage_weighted_six_evidence(run,*,source_tag,experiment='unet_v1',one_image_
     missing=[str(path) for path in targets.values() if not path.is_file()]
     if missing:print('Still required before weighted-six training:\n'+'\n'.join(missing))
     return missing
+
+
+def restore_weighted_one_report(run,transport,*,source_tag,experiment='unet_v1',drive_root='gdrive:artifacts/runs'):
+    """Restore the exact report-only Drive location from the standalone save snippet."""
+    import tempfile
+    p,_,_,root,_=_context(run,experiment,source_tag)
+    relative=f'metrics/diagnostic_reports/{experiment}/{source_tag}/one_image_weighted/report.json'
+    remote=remote_run_path(drive_root,p['run'].name)
+    with tempfile.TemporaryDirectory(prefix='weighted-one-drive-') as temporary:
+        staged=Path(temporary)
+        transport.copy(remote,staged,[relative],'restore weighted one-image report')
+        report=staged/relative
+        if not report.is_file():
+            raise FileNotFoundError(f'Weighted one-image report is missing on Drive: {remote}/{relative}. Run the report-save snippet in the original runtime first, or set WEIGHTED_ONE_REPORT_FILE to an attached copy.')
+        transport.check(remote,staged,[relative],'verify restored weighted one-image report')
+        stage_weighted_six_evidence(run,source_tag=source_tag,experiment=experiment,one_image_report=report)
+        destination=root/'one_image_weighted/report.json'
+        if destination.read_bytes()!=report.read_bytes():raise ValueError('Restored weighted report differs; success not verified')
+    print('Verified weighted one-image report restored from Drive:',remote+'/'+relative)
+    return destination
