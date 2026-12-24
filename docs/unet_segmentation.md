@@ -203,3 +203,15 @@ ORIGINAL_SMOKE_RECORD_FILE = '/kaggle/input/YOUR_PRIVATE_EVIDENCE/training.json'
 ```
 
 Use the actual mounted paths (Kaggle's Copy Path action can help), not these placeholders. Leave each path `None` if that evidence already exists in the expected local run. After restoring the frozen config/assignments and running the updated diagnostic guard/import cell, run the weighted-six cell. It validates supplied config/split hashes, the passed weighted-one result, and the original six-ID smoke record; copies bytes into the writable `/tmp` run; and lists all remaining missing files before training. It neither modifies the attached inputs nor overwrites differing existing evidence. Only existing original metadata is accepted: the downloaded one-image report cannot supply the other five original smoke IDs. If the round-trip or original smoke record was not retained, recover those files from the prior runtime/private outputs first; no missing results or cohort assignments are fabricated. This staging does not upload to Drive or retrain the single image.
+
+### Automatically restore the weighted-one report from Drive
+
+The weighted-six cell now defaults `RESTORE_WEIGHTED_ONE_FROM_DRIVE=True`. When its local source report is missing and `WEIGHTED_ONE_REPORT_FILE=None`, it uses the existing Base64-authenticated transport to read:
+
+```text
+gdrive:artifacts/runs/<RUN_NAME>/metrics/diagnostic_reports/<EXPERIMENT_NAME>/<WEIGHTED_ONE_IMAGE_TAG>/one_image_weighted/report.json
+```
+
+This is the exact location used by the standalone report-save snippet. Set the actual successful source tag, keep the explicit report-file override `None`, and run the updated checkout/import setup, diagnostic guard/import cell and weighted-six cell. rclone copy/check and byte comparison verify the report, its saved config/split fingerprints and passed audited result are validated, and it is staged under the original local diagnostic layout. Existing local evidence is reused; different existing evidence is never overwritten. Set the restore flag False to work entirely with local/attached evidence instead.
+
+The report must have been successfully saved by the earlier snippet. If it is absent, the error names its exact Drive path; the notebook never reports a successful restore on failure. This is a report-only read, not a new Drive upload or retraining operation. It does not recover an unsaved round-trip report or the original six-ID smoke record: those missing dependencies are still listed before training, with no fabricated cohort fallback. The update was checked with mocked Drive copy/check, correct staging, missing remote reports, mismatched provenance, and disabled notebook defaults.

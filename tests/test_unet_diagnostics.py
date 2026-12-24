@@ -385,3 +385,29 @@ def test_attached_evidence_is_staged_without_changing_bytes(prepared,tmp_path):
     with pytest.raises(ValueError,match='different frozen'):
         diagnostic.stage_weighted_six_evidence(run,source_tag='bad_import',one_image_report=invalid)
     assert not (run/'diagnostics/unet_v1/bad_import').exists()
+
+
+def test_weighted_one_report_restore_from_drive_is_verified_and_does_not_invent_evidence(prepared,tmp_path):
+    from test_kaggle_session_chain import FakeDrive
+    run,_,_,_,cohort=prepared
+    _,_,_,_,proof=diagnostic._context(run,'unet_v1','drive_tag')
+    remote=FakeDrive(tmp_path/'drive')
+    relative='metrics/diagnostic_reports/unet_v1/drive_tag/one_image_weighted/report.json'
+    source=remote.path('gdrive:artifacts/runs/rimone_seg_v1')/relative
+    source.parent.mkdir(parents=True)
+    report=dict(**proof,loss_mode='cup_weighted_ce',both_model_dice_target_met=True,
+        post_update_audit=dict(verified=True),image_ids=[cohort.iloc[0].image_id],learning_rate_scale=0.1)
+    source.write_text(json.dumps(report))
+    before=snapshot(run)
+    destination=diagnostic.restore_weighted_one_report(run,remote,source_tag='drive_tag')
+    assert destination==run/'diagnostics/unet_v1/drive_tag/one_image_weighted/report.json'
+    assert destination.read_bytes()==source.read_bytes()
+    assert not (destination.parent.parent/'roundtrip.json').exists()
+    assert all(path.read_bytes()==value for path,value in before.items())
+    assert [operation for operation,_ in remote.calls][:2]==['restore weighted one-image report','verify restored weighted one-image report']
+    with pytest.raises(FileNotFoundError,match='report is missing on Drive'):
+        diagnostic.restore_weighted_one_report(run,remote,source_tag='missing_tag')
+    source.write_text(json.dumps({**report,'config_sha256':'wrong'}))
+    with pytest.raises(ValueError,match='different frozen'):
+        diagnostic.restore_weighted_one_report(run,remote,source_tag='drive_tag')
+    assert json.loads(destination.read_text())==report
