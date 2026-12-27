@@ -1,4 +1,4 @@
-"""Frozen Notebook 09/10 inputs and shared original-coordinate segmentation metrics."""
+"""Verified Notebook 09 inputs and shared original-coordinate segmentation metrics."""
 import json
 from pathlib import Path
 
@@ -8,8 +8,8 @@ import pandas as pd
 
 from .rimone import DERIVED, SESSION as SESSION09
 from .unet_data import apply_exclusion_policy, load_sample, inverse_classes
-from .unet_workflow import paths as unet_paths, _verify_records, score_prediction
-from glaucoma.utils.drive_handoff import remote_run_path, sha256_file, _restore
+from .unet_workflow import score_prediction
+from glaucoma.utils.drive_handoff import sha256_file
 
 MEAN = [0.485, 0.456, 0.406]
 STD = [0.229, 0.224, 0.225]
@@ -22,58 +22,48 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False)+'\n')
 
 
-def restore_frozen_source(run, transport, drive_root, source_experiment='unet_v1'):
-    """Restore 09, then only 10's verified config/assignments/exclusions, not U-Net weights."""
-    import tempfile
+def restore_frozen_source(run, transport, drive_root):
+    """Restore ONLY Notebook 09's verified preparation session and declared metadata."""
     from .unet_data import restore_preparation
-    restore_preparation(run, transport, drive_root)
-    p = unet_paths(run, source_experiment)
-    remote = remote_run_path(drive_root, p['run'].name)
-    relative = 'sessions/10/session.json'
-    with tempfile.TemporaryDirectory(prefix='segformer-source-') as temporary:
-        staged = Path(temporary)
-        transport.copy(remote, staged, [relative], 'restore Notebook 10 source session')
-        if not (staged/relative).is_file():
-            raise FileNotFoundError(f'Notebook 10 must publish {remote}/{relative}')
-        transport.check(remote, staged, [relative], 'verify Notebook 10 source session')
-        session = json.loads((staged/relative).read_text())
-        required = [p[k].relative_to(p['run']).as_posix() for k in ('config','splits','excluded')]
-        if (session.get('notebook') != '10' or session.get('experiment') != source_experiment
-            or session.get('run_name') != p['run'].name or session.get('transfer') != 'verified'
-            or session.get('source_session09_sha256') != sha256_file(p['run']/SESSION09)
-            or not set(required) <= set(session.get('artifacts', {}))):
-            raise ValueError('Notebook 10 source identity/provenance or frozen artifact index mismatch')
-        _restore(transport, remote, p['run'], {r: session['artifacts'][r] for r in required})
-        destination = p['run']/relative
-        if destination.exists() and destination.read_bytes() != (staged/relative).read_bytes():
-            raise ValueError('Existing Notebook 10 source session differs; choose fresh staging')
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes((staged/relative).read_bytes())
-    return _verify_records(p)
+    return restore_preparation(run, transport, drive_root)
 
 
-def frozen_source(run, image_root, mask_root, source_experiment='unet_v1', *, accept_exclusions=False):
-    """Validate original partition and references; inspect paths but never read test pixels."""
-    p = unet_paths(run, source_experiment)
-    config, frame = _verify_records(p)
-    session = json.loads((p['run']/'sessions/10/session.json').read_text())
-    if (session.get('notebook') != '10' or session.get('experiment') != source_experiment
-        or session.get('run_name') != p['run'].name or session.get('transfer') != 'verified'
-        or session.get('source_session09_sha256') != sha256_file(p['run']/SESSION09)):
-        raise ValueError('Restore the verified Notebook 10 source handoff for this run')
-    for key in ('config','splits','excluded'):
-        relative = p[key].relative_to(p['run']).as_posix()
-        if session['artifacts'].get(relative) != sha256_file(p[key]):
-            raise ValueError(f'Notebook 10 source index mismatch: {relative}')
-    manifest = pd.read_csv(p['run']/DERIVED[0], keep_default_na=False)
+def preparation_source(run, image_root=None, mask_root=None, *, accept_exclusions=False, check_paths=True):
+    """Verify 09 and the fixed reference policy; never depend on a model experiment."""
+    run = Path(run).resolve()
+    session_path = run/SESSION09
+    session = json.loads(session_path.read_text())
+    if (session.get('notebook') != '09' or session.get('run_name') != run.name
+        or session.get('transfer') != 'verified'
+        or session.get('split_variant') != 'partitioned_by_hospital'
+        or session.get('stage_status') not in {'prepared','needs_review'}
+        or set(session.get('artifacts', {})) != set(DERIVED)):
+        raise ValueError('Restore the verified hospital-partition Notebook 09 preparation handoff')
+    for relative in DERIVED:
+        if sha256_file(run/relative) != session['artifacts'][relative]:
+            raise ValueError(f'Notebook 09 source artifact changed: {relative}')
+    manifest = pd.read_csv(run/DERIVED[0], keep_default_na=False)
     manifest['reference_vcdr'] = pd.to_numeric(manifest['reference_vcdr'], errors='coerce')
-    valid, _ = apply_exclusion_policy(
-        manifest,
-        json.loads((p['run']/DERIVED[1]).read_text()), accept=accept_exclusions)
-    if (config['classes'] != CLASSES or frame.image_id.duplicated().any()
+    valid, excluded = apply_exclusion_policy(
+        manifest, json.loads((run/DERIVED[1]).read_text()), accept=accept_exclusions)
+    if check_paths:
+        for row in valid.to_dict('records'):
+            for root, key in ((image_root,'image_path'),(mask_root,'disc_mask_path'),(mask_root,'cup_mask_path')):
+                root = Path(root).resolve(); path = (root/row[key]).resolve()
+                if not path.is_relative_to(root) or not path.is_file():
+                    raise FileNotFoundError(f'Missing/unsafe current attachment path: {row["image_id"]}/{key}: {path}')
+    fingerprints = {'session09': sha256_file(session_path),
+                    'manifest': sha256_file(run/DERIVED[0]), 'validation': sha256_file(run/DERIVED[1])}
+    return valid, excluded, fingerprints
+
+
+def validate_assignments(frame, valid):
+    """Check saved assignments against official 09 rows without regenerating a split."""
+    required = {'image_id','split','official_split','image_path','disc_mask_path','cup_mask_path','reference_vcdr'}
+    if (not required <= set(frame) or frame.image_id.duplicated().any()
         or set(frame.image_id) != set(valid.image_id)
-        or not set(frame.split) == {'train','validation','test'}):
-        raise ValueError('Frozen source classes/IDs/splits differ from verified references')
+        or set(frame.split) != {'train','validation','test'}):
+        raise ValueError('Saved SegFormer IDs/splits differ from verified references')
     reference = valid.set_index('image_id')
     for row in frame.to_dict('records'):
         original = reference.loc[row['image_id']]
@@ -81,17 +71,11 @@ def frozen_source(run, image_root, mask_root, source_experiment='unet_v1', *, ac
             or (row['split']=='test') != (original['split']=='test')
             or any(row[k] != original[k] for k in ('image_path','disc_mask_path','cup_mask_path'))
             or not np.isclose(row['reference_vcdr'], original['reference_vcdr'], rtol=0, atol=1e-9)):
-            raise ValueError(f'Frozen assignment/reference mismatch: {row["image_id"]}')
-        for root, key in ((image_root,'image_path'),(mask_root,'disc_mask_path'),(mask_root,'cup_mask_path')):
-            root = Path(root).resolve(); path = (root/row[key]).resolve()
-            if not path.is_relative_to(root) or not path.is_file():
-                raise FileNotFoundError(f'Missing/unsafe current attachment path: {row["image_id"]}/{key}: {path}')
+            raise ValueError(f'Saved assignment/reference mismatch: {row["image_id"]}')
     counts = frame.split.value_counts().to_dict()
     if counts.get('test') != 173 or counts.get('train',0)+counts.get('validation',0) != 307:
-        raise ValueError(f'Unexpected frozen coverage: {counts}')
-    if 'patient_id' in frame and frame.groupby('patient_id').split.nunique().gt(1).any():
-        raise ValueError('Verified patient crosses frozen splits')
-    return config, frame
+        raise ValueError(f'Unexpected saved coverage: {counts}')
+    return counts
 
 
 def normalize_rgb(image):
