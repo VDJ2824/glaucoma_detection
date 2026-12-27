@@ -1,0 +1,9 @@
+# Optional Notebook 11 stack; keep separate from TensorFlow/U-Net dependencies.
+-r requirements-data.txt
+matplotlib>=3.8,<4
+torch>=2.6,<3
+transformers>=4.52,<5
+huggingface-hub>=0.30,<1
+# Optional opt-in website feasibility check; no website changes.
+onnx>=1.17,<2
+onnxruntime>=1.20,<2
