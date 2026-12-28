@@ -151,17 +151,23 @@ def test_pretrained_failure_never_falls_back(monkeypatch):
     with pytest.raises(RuntimeError,match='No random fallback'):build_pretrained()
 
 
-def test_encoder_loaded_and_new_head_verified_offline(monkeypatch):
+@pytest.mark.parametrize('key_container',[list,tuple,set])
+def test_encoder_loaded_and_new_head_verified_offline(monkeypatch,tmp_path,key_container):
     pytest.importorskip('torch');transformers=pytest.importorskip('transformers');hub=pytest.importorskip('huggingface_hub')
     from glaucoma.segmentation.segformer_model import build_pretrained,encoder_digest
     encoder=transformers.SegformerModel(transformers.SegformerConfig())
     before=encoder_digest(encoder)
     monkeypatch.setattr(hub.HfApi,'model_info',lambda *a,**k:SimpleNamespace(sha='a'*40))
-    monkeypatch.setattr(transformers.SegformerModel,'from_pretrained',lambda *a,**k:(encoder,dict(missing_keys=[],unexpected_keys=['classifier.weight'],mismatched_keys=[],error_msgs=[])))
+    keys=key_container(['classifier.weight','classifier.bias'])
+    monkeypatch.setattr(transformers.SegformerModel,'from_pretrained',lambda *a,**k:(encoder,dict(missing_keys=[],unexpected_keys=keys,mismatched_keys=[],error_msgs=[])))
     monkeypatch.setattr(transformers.SegformerImageProcessor,'from_pretrained',lambda *a,**k:SimpleNamespace(image_mean=data.MEAN,image_std=data.STD,do_reduce_labels=False))
     model,record=build_pretrained()
     assert model.config.num_labels==3 and model.segformer is encoder
     assert record['encoder_sha256']==before and record['resolved_revision']=='a'*40
+    assert record['ignored_classification_keys']==['classifier.bias','classifier.weight']
+    state=tmp_path/'metrics/smoke/training.json'
+    data.write_json(state,dict(pretrained=record,status='incomplete'))
+    assert json.loads(state.read_text())['pretrained']==record
 
 
 def test_source_restore_and_verified_publish_allowlist(prepared,tmp_path):
