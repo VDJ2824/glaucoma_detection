@@ -1,4 +1,4 @@
-"""Opt-in diagnostic loss only; production U-Net loss remains unchanged."""
+"""Registered weighted CE for diagnostics and opt-in weighted experiments; baseline unchanged."""
 import numpy as np
 import tensorflow as tf
 

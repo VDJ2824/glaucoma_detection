@@ -37,7 +37,15 @@ def _write(path, value):
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + '\n')
 
 
-def prepare_experiment(run, settings, *, accept_exclusions=False, experiment='unet_v1', patients=None, patients_verified=False):
+def prepare_experiment(run, settings, *, accept_exclusions=False, experiment='unet_v1', patients=None, patients_verified=False, assignments_source=None):
+    from .unet_preflight import loss_contract,source_records
+    contract=loss_contract(settings)
+    weighted=contract['mode']=='cup_weighted_ce'
+    if weighted and (not experiment.startswith('unet_cup_weighted_') or not assignments_source):
+        raise ValueError('Weighted full fits need a new unet_cup_weighted_* experiment and a SegFormer assignment source')
+    if experiment.startswith('unet_cup_weighted_') and not weighted:
+        raise ValueError('The unet_cup_weighted_* namespace requires the explicit weighted loss')
+    if not weighted and assignments_source is not None:raise ValueError('Assignment-source mode is reserved for the explicit weighted experiment')
     size = settings['input_size']
     if len(size) != 2 or any(type(n) is not int or n < 8 or n % 8 for n in size):
         raise ValueError('Input dimensions must be integer multiples of eight')
@@ -60,10 +68,25 @@ def prepare_experiment(run, settings, *, accept_exclusions=False, experiment='un
     manifest['reference_vcdr'] = pd.to_numeric(manifest['reference_vcdr'], errors='coerce')
     summary = json.loads((p['run']/DERIVED[1]).read_text())
     valid, excluded = apply_exclusion_policy(manifest, summary, accept=accept_exclusions)
-    assignments = split_training(valid, settings['validation_fraction'], settings['seed'], patients, patients_verified)
-    text = assignments.to_csv(index=False)
+    source_info=None
+    if weighted:
+        if patients is not None:raise ValueError('Reuse frozen source assignments; do not supply a new patient split')
+        source,source_config,assignments=source_records(run,assignments_source)
+        from .segformer_data import validate_assignments
+        validate_assignments(assignments,valid)
+        if (source_config['source_session09_sha256']!=sha256_file(p['run']/SESSION09)
+            or settings['seed']!=source_config['settings']['seed']
+            or settings['validation_fraction']!=source_config['settings']['validation_fraction']):
+            raise ValueError('Weighted U-Net source session/seed/split settings differ from SegFormer')
+        source_info=dict(experiment=assignments_source,config_sha256=sha256_file(source['config']),
+                         assignments_sha256=sha256_file(source['splits']))
+        text=source['splits'].read_text()
+    else:
+        assignments = split_training(valid, settings['validation_fraction'], settings['seed'], patients, patients_verified)
+        text = assignments.to_csv(index=False)
+    assignment_bytes=source['splits'].read_bytes() if weighted else text.encode()
     excluded_text = excluded.to_csv(index=False)
-    config = dict(assignments_sha256=hashlib.sha256(text.encode()).hexdigest(),
+    config = dict(assignments_sha256=hashlib.sha256(assignment_bytes).hexdigest(),
                   exclusions_sha256=hashlib.sha256(excluded_text.encode()).hexdigest(),
                   schema=1, experiment=experiment, run_name=p['run'].name, settings=settings,
                   source_session09_sha256=sha256_file(p['run']/SESSION09),
@@ -74,15 +97,16 @@ def prepare_experiment(run, settings, *, accept_exclusions=False, experiment='un
                   selection='max val_mean_disc_cup_dice, first maximum; network coordinates',
                   prediction='argmax, full disc = rim OR cup; no threshold tuning',
                   official_test_coverage={'included':173, 'official':174, 'excluded':1})
+    if weighted:config.update(loss=contract,assignment_source=source_info)
     if p['config'].exists():
-        if (json.loads(p['config'].read_text()) != config or not p['splits'].is_file() or p['splits'].read_text() != text
+        if (json.loads(p['config'].read_text()) != config or not p['splits'].is_file() or p['splits'].read_bytes() != assignment_bytes
             or not p['excluded'].is_file() or p['excluded'].read_text() != excluded_text):
             raise ValueError('Existing experiment config/splits differ; use a new experiment name, never overwrite')
     else:
         if p['splits'].exists() or p['checkpoints'].exists():
             raise ValueError('Unrecorded existing artifacts; choose a new experiment name')
         p['splits'].parent.mkdir(parents=True, exist_ok=True)
-        p['splits'].write_text(text)
+        p['splits'].write_bytes(assignment_bytes)
         p['excluded'].write_text(excluded_text)
         _write(p['config'], config)
     return assignments, config
@@ -102,16 +126,22 @@ def _verify_records(p):
         raise ValueError('Source Notebook 09 declared artifact provenance changed')
     if sha256_file(p['run']/DERIVED[0]) != config['source_manifest_sha256']:
         raise ValueError('Original manifest no longer matches experiment provenance')
+    if config.get('assignment_source'):
+        from .unet_preflight import verify_assignment_source
+        verify_assignment_source(p['run'],config)
     return config, frame
 
 
 def train_experiment(run, image_root, mask_root, *, experiment='unet_v1', smoke=False, smoke_count=6):
     """Full and smoke outputs never share paths; existing fitting artifacts are refused."""
     import tensorflow as tf
-    from glaucoma.segmentation.unet import build_unet, make_dataset
+    from glaucoma.segmentation.unet import make_dataset
+    from .unet_preflight import build_for_settings,loss_contract,require_preflight
     p = paths(run, experiment)
     config, frame = _verify_records(p)
     settings = config['settings']
+    contract=loss_contract(settings)
+    if contract['mode']=='cup_weighted_ce' and not smoke:require_preflight(run,experiment)
     if smoke:
         if not 4 <= smoke_count <= 8:
             raise ValueError('Smoke test uses 4–8 valid training images')
@@ -124,6 +154,7 @@ def train_experiment(run, image_root, mask_root, *, experiment='unet_v1', smoke=
     fingerprint = dict(config_sha256=sha256_file(paths(run, experiment)['config']),
                        assignments_sha256=sha256_file(paths(run, experiment)['splits']), smoke=smoke,
                        tensorflow_version=tf.__version__, keras_version=getattr(tf.keras, '__version__', 'unknown'))
+    if contract['mode']=='cup_weighted_ce':fingerprint['loss']=contract
     _write(p['state'], dict(status='started', **fingerprint))
     tf.keras.utils.set_random_seed(settings['seed'])
     tf.config.experimental.enable_op_determinism()
@@ -133,7 +164,7 @@ def train_experiment(run, image_root, mask_root, *, experiment='unet_v1', smoke=
         transforms.append(dict(image_id=row['image_id'], split=row['split'], **transform))
     p['transforms'].parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(transforms).to_csv(p['transforms'], index=False)
-    model = build_unet(tuple(settings['input_size']), settings['base_filters'], settings['learning_rate'])
+    model = build_for_settings(settings)
     model.summary()
     training = make_dataset(frame, image_root, mask_root, settings, 'train', augment=not smoke)
     callbacks = [tf.keras.callbacks.CSVLogger(str(p['epochs']))]
@@ -185,7 +216,12 @@ def load_best(run, experiment='unet_v1'):
         or state.get('config_sha256') != sha256_file(p['config'])
         or state.get('assignments_sha256') != sha256_file(p['splits'])):
         raise ValueError('Training selection/config/splits/checkpoint provenance mismatch')
-    model = tf.keras.models.load_model(p['checkpoints']/'best.keras', compile=False)
+    weighted=config.get('loss',{}).get('mode')=='cup_weighted_ce'
+    if weighted:
+        from .unet_preflight import check_model_loss
+        from .unet_debug_losses import WeightedSparseCE  # register for compiled reload
+    model = tf.keras.models.load_model(p['checkpoints']/'best.keras', compile=weighted)
+    if weighted:check_model_loss(model,config['loss'])
     if (model.input_shape[1:] != (*config['settings']['input_size'], 3)
         or model.output_shape[1:] != (*config['settings']['input_size'], 3)
         or model.name != 'rimone_small_unet'):
@@ -272,17 +308,22 @@ def show_predictions(run, image_root, mask_root, *, experiment='unet_v1', smoke=
 
 
 def _allowed_files(p):
-    return [p[key] for key in ('config', 'splits', 'excluded', 'transforms', 'history', 'epochs', 'state', 'test', 'per_image')] + [p['checkpoints']/'best.keras']
+    return [p[key] for key in ('config', 'splits', 'excluded', 'transforms', 'history', 'epochs', 'state', 'test', 'per_image')] + [p['checkpoints']/'best.keras',p['run']/f'metrics/{p["config"].parent.name}/preflight.json']
+
+
+def _session_relative(experiment):
+    return f'sessions/10/{experiment}/session.json' if experiment.startswith('unet_cup_weighted_') else SESSION10
 
 
 def _protect_remote_completion(p, transport, remote, experiment, status, index):
+    session_relative=_session_relative(experiment)
     with tempfile.TemporaryDirectory(prefix='unet-existing-') as temporary:
         staged = Path(temporary)
-        transport.copy(remote, staged, [SESSION10], 'check existing Notebook 10 handoff')
-        if not (staged/SESSION10).is_file():
+        transport.copy(remote, staged, [session_relative], 'check existing Notebook 10 handoff')
+        if not (staged/session_relative).is_file():
             return
-        transport.check(remote, staged, [SESSION10], 'verify existing Notebook 10 handoff')
-        previous = json.loads((staged/SESSION10).read_text())
+        transport.check(remote, staged, [session_relative], 'verify existing Notebook 10 handoff')
+        previous = json.loads((staged/session_relative).read_text())
     if previous.get('notebook') != '10' or previous.get('transfer') != 'verified':
         raise ValueError('Unexpected existing remote Notebook 10 session; preserve it for review')
     if previous.get('experiment') == experiment and previous.get('stage_status') in {'trained', 'test_evaluated'}:
@@ -296,6 +337,7 @@ def publish_experiment(run, transport, *, experiment='unet_v1', drive_root='gdri
     """Only fixed training/derived files, never images, reference PNGs or smoke files."""
     p = paths(run, experiment)
     _verify_records(p)
+    session_relative=_session_relative(experiment)
     status = 'prepared'
     if p['state'].is_file():
         state = json.loads(p['state'].read_text())
@@ -327,7 +369,7 @@ def publish_experiment(run, transport, *, experiment='unet_v1', drive_root='gdri
                    test_evaluated=status=='test_evaluated')
     remote = remote_run_path(drive_root, p['run'].name)
     _protect_remote_completion(p, transport, remote, experiment, status, index)
-    own = p['run']/SESSION10
+    own = p['run']/session_relative
     _write(own, payload)
     transport.copy(p['run'], remote, index, 'upload U-Net artifacts')
     transport.check(p['run'], remote, index, 'verify U-Net artifacts')
@@ -335,28 +377,29 @@ def publish_experiment(run, transport, *, experiment='unet_v1', drive_root='gdri
         raise ValueError('Local U-Net artifacts changed during transfer; session not published')
     payload['transfer'] = 'verified'
     _write(own, payload)
-    transport.copy(p['run'], remote, [SESSION10], 'publish Notebook 10 session')
-    transport.check(p['run'], remote, [SESSION10], 'verify Notebook 10 session')
+    transport.copy(p['run'], remote, [session_relative], 'publish Notebook 10 session')
+    transport.check(p['run'], remote, [session_relative], 'verify Notebook 10 session')
     with tempfile.TemporaryDirectory(prefix='unet-session-check-') as temporary:
-        transport.copy(remote, temporary, [SESSION10], 'read back Notebook 10 session')
-        if (Path(temporary)/SESSION10).read_bytes() != own.read_bytes():
+        transport.copy(remote, temporary, [session_relative], 'read back Notebook 10 session')
+        if (Path(temporary)/session_relative).read_bytes() != own.read_bytes():
             raise ValueError('Notebook 10 remote JSON differs; success not verified')
-    print(f'Verified U-Net handoff: {remote}/{SESSION10}; stage_status={status}')
+    print(f'Verified U-Net handoff: {remote}/{session_relative}; stage_status={status}')
     return payload
 
 
 def restore_experiment(run, transport, *, experiment='unet_v1', drive_root='gdrive:artifacts/runs'):
     """Explicit optional own-run recovery for fresh evaluation kernels; no fitting."""
     p = paths(run, experiment)
+    session_relative=_session_relative(experiment)
     remote = remote_run_path(drive_root, p['run'].name)
     allowed = {path.relative_to(p['run']).as_posix() for path in _allowed_files(p)} | set(DERIVED)
     with tempfile.TemporaryDirectory(prefix='unet-restore-') as temporary:
         staged = Path(temporary)
-        transport.copy(remote, staged, [SESSION10], 'restore Notebook 10 session')
-        if not (staged/SESSION10).is_file():
-            raise FileNotFoundError(f'Missing saved training handoff: {remote}/{SESSION10}')
-        transport.check(remote, staged, [SESSION10], 'verify Notebook 10 session')
-        payload = json.loads((staged/SESSION10).read_text())
+        transport.copy(remote, staged, [session_relative], 'restore Notebook 10 session')
+        if not (staged/session_relative).is_file():
+            raise FileNotFoundError(f'Missing saved training handoff: {remote}/{session_relative}')
+        transport.check(remote, staged, [session_relative], 'verify Notebook 10 session')
+        payload = json.loads((staged/session_relative).read_text())
         required = {p[key].relative_to(p['run']).as_posix() for key in ('config','splits','excluded')} | set(DERIVED)
         if (payload.get('notebook') != '10' or payload.get('run_name') != p['run'].name
             or payload.get('experiment') != experiment or payload.get('transfer') != 'verified'
@@ -374,7 +417,7 @@ def restore_experiment(run, transport, *, experiment='unet_v1', drive_root='gdri
                 raise ValueError(f'Restored U-Net file hash mismatch: {relative}')
             if destination.exists() and destination.read_bytes() != (staged/relative).read_bytes():
                 raise ValueError(f'Existing local U-Net artifact differs: {relative}; choose fresh staging')
-        for relative in (*index, SESSION10):
+        for relative in (*index, session_relative):
             destination = p['run']/relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes((staged/relative).read_bytes())
