@@ -136,3 +136,40 @@ gdrive:artifacts/runs/<RUN_NAME>/metrics/diagnostic_reports/<EXPERIMENT_NAME>/<W
 ```
 
 `WEIGHTED_ONE_REPORT_FILE`, `WEIGHTED_ROUNDTRIP_FILE` and `ORIGINAL_SMOKE_RECORD_FILE` still accept explicit original attached JSON paths. The existing staging helper validates provenance and refuses conflicting local evidence. A weighted-one report contains only one ID and cannot replace the original six-ID record. Unsaved `/tmp` diagnostic evidence cannot be restored merely from a production session; retain it privately before ending the runtime. The normal section 8 publisher still excludes diagnostics and smoke artifacts. This UI-only update adds neither automatic diagnostic uploads nor new transfer formats.
+
+## Separate weighted full experiment and checkpoint preflight
+
+Weighted diagnostic flags never change the original full `unet_v1` loss. A separate explicit `EXPERIMENT_LOSS='cup_weighted_ce'` profile now compiles the full trainer with the existing registered `WeightedSparseCE`, using `[1,1,4]` for background/rim/cup and per-image pixel-weight normalization. It has no Dice term. The baseline architecture, original composite loss, checkpoints and default flags remain unchanged.
+
+Use a fresh weighted experiment name beginning `unet_cup_weighted_`. Its setup reads the verified `segformer_b0_v1` config/assignment/exclusion metadata and copies the assignment CSV byte-for-byte, without resplitting or accessing test pixels. Config records the weighted loss, class weights, source config hash and identical assignment hash. Restore requires only SegFormer metadata, not its checkpoint.
+
+For the first preflight, edit the existing Settings cell:
+
+```python
+RUN_KAGGLE_SETUP = True
+RESTORE_SESSION09 = True
+RESTORE_TRAINED_RUN = False  # the new weighted run has not trained yet
+RESTORE_SEGFORMER_ASSIGNMENTS = True
+SEGFORMER_ASSIGNMENTS = 'segformer_b0_v1'
+EXPERIMENT_NAME = 'unet_cup_weighted_v1'
+EXPERIMENT_LOSS = 'cup_weighted_ce'
+TRAIN_CLASS_WEIGHTS = [1.0, 1.0, 4.0]
+DIAGNOSTIC = 'off'
+ACCEPT_REFERENCE_EXCLUSIONS = True
+PREPARE_EXPERIMENT = True
+RUN_PREFLIGHT = True
+RUN_SMOKE_TEST = False
+RUN_FULL_TRAINING = False
+RUN_FINAL_TEST = False
+PUBLISH_TO_DRIVE = False
+```
+
+For the planned comparison, set the existing `SETTINGS` learning rate to `0.0001` before preparation (matching the earlier diagnostic effective LR), rather than changing the baseline experiment. Keep the same seed/fraction as the frozen SegFormer source. Keep test overlays and other diagnostic/plot flags off. Run **Settings → checkout/runtime → restore/input roots → preparation → weighted checkpoint preflight**. Skip the diagnostic fitting cells.
+
+The preflight uses synthetic CPU tensors only: construct the configured architecture, verify weighted loss, save and reload a compiled temporary `.keras` file, compare all weights and forward/loss values, and confirm zero optimizer updates. Its result is `metrics/<experiment>/preflight.json`, which records config/loss/split fingerprints. It reads no fundus pixels, trains nothing and leaves production checkpoint paths empty. A passing preflight is an API/serialization check, not evidence of convergence or performance. The weighted full trainer refuses to start without a matching passed report. Changing settings/splits invalidates it.
+
+After inspecting a passed report, set `RUN_PREFLIGHT=False`, `PREPARE_EXPERIMENT=False` and explicitly enable `RUN_FULL_TRAINING=True` only when ready; rerun Settings then the full-training cell. Keep the same weighted loss, experiment name, LR and source settings. Do not rerun preparation with baseline settings or reuse `unet_v1`. The trainer uses the recorded weighted loss for actual fitting; compiled selected-checkpoint reload also validates its weights. Default baseline fitting remains unweighted.
+
+Private Drive saving includes the preflight report. Weighted experiment sessions use `sessions/10/<experiment>/session.json`, preserving the original `sessions/10/session.json` baseline pointer. Transfer-only retry and fixed allowlists remain in place. For a new kernel restoring a weighted run, restore source 09 and SegFormer metadata before the weighted own handoff (`RESTORE_TRAINED_RUN=True`); no source model weights are required. No prepared/trained run is published automatically.
+
+Verification: 384 repository tests passed for this update. Four dedicated weighted-preflight tests cover loss/config recording, exact assignment reuse, zero-update compiled checkpoint round-trip, full-path loss selection, and scoped private handoff preservation/recovery. An additional local CPU preflight used a read-only copy of the existing Drive metadata and the configured 512×512 U-Net: weighted `[1,1,4]` CE was recorded, source/target assignment hashes were identical, all reloaded weights matched and the maximum prediction difference was 0.0. It performed zero optimizer updates. No retinal images or trained weights were downloaded, no real fit/test evaluation ran and no Drive files were uploaded or modified. The equivalent Kaggle preflight remains an explicit cell to run in that environment.

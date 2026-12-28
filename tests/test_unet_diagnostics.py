@@ -139,27 +139,27 @@ def test_roundtrip_panels_show_correct_coordinate_shapes(prepared,monkeypatch):
 def test_notebook_preserves_original_smoke_full_test_and_handoff_cells():
     root=Path(__file__).resolve().parents[1]
     path='notebooks/10_unet_segmentation.ipynb'
-    old=json.loads(subprocess.check_output(['git','show',f'59581e0:{path}'],cwd=root,text=True))
+    old=json.loads(subprocess.check_output(['git','show',f'3730835:{path}'],cwd=root,text=True))
     new=json.loads((root/path).read_text())
-    assert [c['id'] for c in new['cells']]==[c['id'] for c in old['cells']]
-    for before,cell in zip(old['cells'],new['cells']):
+    additions={'unet-weighted-preflight-guide','unet-weighted-preflight'}
+    retained=[c for c in new['cells'] if c['id'] not in additions]
+    assert [c['id'] for c in retained]==[c['id'] for c in old['cells']]
+    for before,cell in zip(old['cells'],retained):
         assert {k:v for k,v in before.items() if k!='source'}=={k:v for k,v in cell.items() if k!='source'}
-        if cell['cell_type']=='code' and cell['id'] not in {'rimone-10-01','unet-debug-weighted-six-images'}:
+        if cell['cell_type']=='code' and cell['id'] not in {'rimone-10-01','rimone-10-05','rimone-10-07'}:
             source=''.join(cell['source'])
-            if cell['id'].startswith('unet-debug-'):
-                source=source.split('\n',1)[1]  # action label only
+            if cell['id']=='unet-debug-roundtrip':
+                source=source.replace('PUBLISH_TO_DRIVE, RUN_PREFLIGHT','PUBLISH_TO_DRIVE')
             assert source==''.join(before['source'])
     headings=[line for c in new['cells'] if c['cell_type']=='markdown'
               for line in ''.join(c['source']).splitlines() if line.startswith('## ')]
     assert [h.split('.')[0] for h in headings]==[f'## {i}' for i in range(1,9)]
-    before=next(''.join(c['source']) for c in old['cells'] if c['id']=='unet-debug-weighted-six-images')
-    after=next(''.join(c['source']) for c in new['cells'] if c['id']=='unet-debug-weighted-six-images').split('\n',1)[1]
-    assert after==before.replace('tag=WEIGHTED_SIX_TAG','tag=DEBUG_TAG').replace(
-        'epochs=WEIGHTED_SIX_EPOCHS','epochs=300 if DEBUG_EPOCHS is None else DEBUG_EPOCHS')
     original_settings={};current_settings={}
     exec(''.join(old['cells'][1]['source']),original_settings)
     exec(''.join(new['cells'][1]['source']),current_settings)
-    assert original_settings['SETTINGS']==current_settings['SETTINGS']
+    old_defaults=original_settings['SETTINGS'].copy();new_defaults=current_settings['SETTINGS'].copy()
+    old_defaults.pop('source_revision');new_defaults.pop('source_revision')
+    assert old_defaults==new_defaults
 
 
 def test_tiny_cup_lost_by_downsampling_is_reported_and_blocks_fit(handoff,tmp_path):
