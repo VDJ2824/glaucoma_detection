@@ -43,7 +43,10 @@ def build_pretrained(revision='main',seed=42):
         encoder,info=SegformerModel.from_pretrained(name,revision=resolved,output_loading_info=True)
         if info.get('missing_keys') or info.get('mismatched_keys') or info.get('error_msgs'):
             raise ValueError('Incomplete pretrained encoder tensors')
-        if any(not key.startswith('classifier.') for key in info.get('unexpected_keys',[])):
+        # Transformers releases return loading keys as either lists or sets.
+        # Keep strict checks, but store deterministic JSON-safe provenance.
+        ignored_keys=sorted(info.get('unexpected_keys') or [])
+        if any(not key.startswith('classifier.') for key in ignored_keys):
             raise ValueError('Unexpected non-classifier encoder checkpoint keys')
         processor=SegformerImageProcessor.from_pretrained(name,revision=resolved)
         if (not np.allclose(processor.image_mean,MEAN) or not np.allclose(processor.image_std,STD)
@@ -65,7 +68,7 @@ def build_pretrained(revision='main',seed=42):
                            'Enable Internet/check the requested Hugging Face revision. No random fallback was used.') from None
     return model,dict(model_id=name,requested_revision=revision,resolved_revision=resolved,
                       encoder_sha256=before,encoder_verified=True,new_decoder=True,
-                      ignored_classification_keys=info.get('unexpected_keys',[]),mean=MEAN,std=STD)
+                      ignored_classification_keys=ignored_keys,mean=MEAN,std=STD)
 
 
 class FundusDataset(Dataset):
