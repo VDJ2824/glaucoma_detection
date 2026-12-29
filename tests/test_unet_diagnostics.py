@@ -159,6 +159,8 @@ def test_notebook_preserves_original_smoke_full_test_and_handoff_cells():
     exec(''.join(new['cells'][1]['source']),current_settings)
     old_defaults=original_settings['SETTINGS'].copy();new_defaults=current_settings['SETTINGS'].copy()
     old_defaults.pop('source_revision');new_defaults.pop('source_revision')
+    assert new_defaults.pop('loss_mode')=='baseline'
+    assert new_defaults.pop('class_weights') is None
     assert old_defaults==new_defaults
 
 

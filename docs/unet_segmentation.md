@@ -137,39 +137,47 @@ gdrive:artifacts/runs/<RUN_NAME>/metrics/diagnostic_reports/<EXPERIMENT_NAME>/<W
 
 `WEIGHTED_ONE_REPORT_FILE`, `WEIGHTED_ROUNDTRIP_FILE` and `ORIGINAL_SMOKE_RECORD_FILE` still accept explicit original attached JSON paths. The existing staging helper validates provenance and refuses conflicting local evidence. A weighted-one report contains only one ID and cannot replace the original six-ID record. Unsaved `/tmp` diagnostic evidence cannot be restored merely from a production session; retain it privately before ending the runtime. The normal section 8 publisher still excludes diagnostics and smoke artifacts. This UI-only update adds neither automatic diagnostic uploads nor new transfer formats.
 
-## Separate weighted full experiment and checkpoint preflight
+## Production loss: baseline or weighted CE
 
-Weighted diagnostic flags never change the original full `unet_v1` loss. A separate explicit `EXPERIMENT_LOSS='cup_weighted_ce'` profile now compiles the full trainer with the existing registered `WeightedSparseCE`, using `[1,1,4]` for background/rim/cup and per-image pixel-weight normalization. It has no Dice term. The baseline architecture, original composite loss, checkpoints and default flags remain unchanged.
+The production controls beside `SETTINGS` are `LOSS_MODE='baseline'` and `CLASS_WEIGHTS=None` by default. `prepare_experiment()` validates and saves the corresponding `settings.loss_mode` and `settings.class_weights` for new experiments. Existing configs missing those fields still mean baseline. Equivalent legacy configs are returned without rewriting their files or invalidating checkpoint hashes. Changing a saved experiment's loss/settings remains an error; use a new name.
 
-Use a fresh weighted experiment name beginning `unet_cup_weighted_`. Its setup reads the verified `segformer_b0_v1` config/assignment/exclusion metadata and copies the assignment CSV byte-for-byte, without resplitting or accessing test pixels. Config records the weighted loss, class weights, source config hash and identical assignment hash. Restore requires only SegFormer metadata, not its checkpoint.
+| Saved mode | Loss used by smoke AND full training | Weights |
+|---|---|---|
+| `baseline` | Original sparse CE plus foreground soft Dice | `None` |
+| `cup_weighted_ce` | Existing registered `WeightedSparseCE`, per-image weighted pixel CE normalized by pixel-weight sum; no Dice term | Exactly three positive finite values: background, optic rim, cup |
 
-For the first preflight, edit the existing Settings cell:
+No new loss class or Keras registry name is introduced. Production and diagnostics share `unet_debug_losses.WeightedSparseCE`; that small module has no dependency on either caller and therefore needs no circular import. Keeping its registration preserves older custom-loss checkpoints. The normal `load_best()` evaluation entry point registers and validates the weighted loss during compiled checkpoint reload; baseline evaluation remains unchanged.
+
+### New `unet_weighted_ce_v2` example
+
+In the existing Settings cell, keep the standard Kaggle/Notebook 09 restore and reviewed exclusion policy, then set:
 
 ```python
-RUN_KAGGLE_SETUP = True
-RESTORE_SESSION09 = True
-RESTORE_TRAINED_RUN = False  # the new weighted run has not trained yet
-RESTORE_SEGFORMER_ASSIGNMENTS = True
-SEGFORMER_ASSIGNMENTS = 'segformer_b0_v1'
-EXPERIMENT_NAME = 'unet_cup_weighted_v1'
-EXPERIMENT_LOSS = 'cup_weighted_ce'
-TRAIN_CLASS_WEIGHTS = [1.0, 1.0, 4.0]
+EXPERIMENT_NAME = 'unet_weighted_ce_v2'
+LOSS_MODE = 'cup_weighted_ce'
+CLASS_WEIGHTS = [1.0, 1.0, 4.0]
 DIAGNOSTIC = 'off'
-ACCEPT_REFERENCE_EXCLUSIONS = True
 PREPARE_EXPERIMENT = True
-RUN_PREFLIGHT = True
 RUN_SMOKE_TEST = False
 RUN_FULL_TRAINING = False
 RUN_FINAL_TEST = False
 PUBLISH_TO_DRIVE = False
 ```
 
-For the planned comparison, set the existing `SETTINGS` learning rate to `0.0001` before preparation (matching the earlier diagnostic effective LR), rather than changing the baseline experiment. Keep the same seed/fraction as the frozen SegFormer source. Keep test overlays and other diagnostic/plot flags off. Run **Settings → checkout/runtime → restore/input roots → preparation → weighted checkpoint preflight**. Skip the diagnostic fitting cells.
+`SETTINGS` now receives `loss_mode=LOSS_MODE, class_weights=CLASS_WEIGHTS`. Run Settings → runtime → restore/input roots → preparation. Inspect `environment/unet_weighted_ce_v2/config.json`: both fields must appear in its settings. This normal mode uses the existing U-Net split logic and evaluation protocol; it requires no SegFormer artifacts. Do not change an existing baseline config or use `unet_v1` for the weighted run. Keep the full-fit LR/epochs explicit in the existing `SETTINGS`; selecting a loss does not silently change them.
 
-The preflight uses synthetic CPU tensors only: construct the configured architecture, verify weighted loss, save and reload a compiled temporary `.keras` file, compare all weights and forward/loss values, and confirm zero optimizer updates. Its result is `metrics/<experiment>/preflight.json`, which records config/loss/split fingerprints. It reads no fundus pixels, trains nothing and leaves production checkpoint paths empty. A passing preflight is an API/serialization check, not evidence of convergence or performance. The weighted full trainer refuses to start without a matching passed report. Changing settings/splits invalidates it.
+For weighted smoke, set `PREPARE_EXPERIMENT=False`, `RUN_SMOKE_TEST=True`, rerun Settings and run the original smoke cell. It uses the saved weighted settings, augmentation-off training examples, and a separate `*_smoke` directory. A completed smoke fit need not meet the overfit target. Keep full training/final testing off until review. When ready for a full run, disable smoke and explicitly enable the existing full-training flag; only the saved loss changes. Validation metrics, early stopping, checkpoint selection, original-coordinate test evaluation and test isolation remain unchanged.
 
-After inspecting a passed report, set `RUN_PREFLIGHT=False`, `PREPARE_EXPERIMENT=False` and explicitly enable `RUN_FULL_TRAINING=True` only when ready; rerun Settings then the full-training cell. Keep the same weighted loss, experiment name, LR and source settings. Do not rerun preparation with baseline settings or reuse `unet_v1`. The trainer uses the recorded weighted loss for actual fitting; compiled selected-checkpoint reload also validates its weights. Default baseline fitting remains unweighted.
+### Optional compiled checkpoint preflight and frozen-source compatibility
 
-Private Drive saving includes the preflight report. Weighted experiment sessions use `sessions/10/<experiment>/session.json`, preserving the original `sessions/10/session.json` baseline pointer. Transfer-only retry and fixed allowlists remain in place. For a new kernel restoring a weighted run, restore source 09 and SegFormer metadata before the weighted own handoff (`RESTORE_TRAINED_RUN=True`); no source model weights are required. No prepared/trained run is published automatically.
+`RUN_PREFLIGHT=True` separately tests the configured weighted U-Net on synthetic CPU tensors after preparation, with zero optimizer updates and no retinal/test reads. Keep smoke/full/test/publishing disabled for that cell. It verifies weighted configuration, compiled `.keras` save/reload, all weights and forward/loss equality; its report is `metrics/<experiment>/preflight.json`. It is a serialization check, not evidence of convergence. This ordinary weighted mode does not require a preflight gate or a SegFormer run.
 
-Verification: 384 repository tests passed for this update. Four dedicated weighted-preflight tests cover loss/config recording, exact assignment reuse, zero-update compiled checkpoint round-trip, full-path loss selection, and scoped private handoff preservation/recovery. An additional local CPU preflight used a read-only copy of the existing Drive metadata and the configured 512×512 U-Net: weighted `[1,1,4]` CE was recorded, source/target assignment hashes were identical, all reloaded weights matched and the maximum prediction difference was 0.0. It performed zero optimizer updates. No retinal images or trained weights were downloaded, no real fit/test evaluation ran and no Drive files were uploaded or modified. The equivalent Kaggle preflight remains an explicit cell to run in that environment.
+The earlier explicit frozen-source profile remains available: set `SEGFORMER_ASSIGNMENTS='segformer_b0_v1'` and `RESTORE_SEGFORMER_ASSIGNMENTS=True` if you intentionally want to copy that verified assignment CSV instead of using the normal split path. Only metadata is restored, not source weights. Existing source-bound weighted configs keep their source/provenance checks and matching-preflight gate. Leave these optional source controls at their defaults (`None` / `False`) for the standalone v2 example.
+
+Private Drive saving includes a preflight report if present. New weighted experiments use scoped `sessions/10/<experiment>/session.json` handoffs, preserving the baseline pointer. Legacy baseline handoffs remain readable; no saved experiment, checkpoint or Notebook 11 file is migrated or modified. Transfer-only retry, overwrite protection and fixed upload allowlists remain in place.
+
+### Verification scope
+
+Tests use only synthetic data. They verify baseline defaults and legacy-config preservation, valid/invalid mode/weight handling, weighted smoke and full-path loss selection, compiled checkpoint reload, and a fresh Python process loading `best.keras` through `load_best()` without importing diagnostic code first. The fresh process compares predictions with the parent and checks the recovered `WeightedSparseCE` and class weights. No real training, test evaluation or private Drive write is performed. Kaggle's actual TensorFlow/Keras/CUDA environment, memory use, optional Drive transfer and retinal overfit/full-fit behavior still require the user's opt-in run.
+
+Local verification for this production-loss update: **400 repository tests passed**. Focused tests include invalid/positive finite weights, explicit baseline defaults, byte-preserving legacy config reuse, real synthetic weighted smoke optimizer updates, and fresh-process normal-path `best.keras` reload with matching predictions and class weights. Notebook 11, the U-Net architecture and the shared loss/diagnostic implementation were compared byte-for-byte with the prior main and are unchanged. No real retinal fit, held-out test evaluation or private Drive operation ran. Kaggle-specific TensorFlow/Keras/CUDA behavior and real-data convergence remain unverified.
