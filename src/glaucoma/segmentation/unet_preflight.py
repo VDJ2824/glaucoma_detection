@@ -1,5 +1,6 @@
 """Opt-in weighted U-Net configuration and TRAIN-free synthetic checkpoint preflight."""
 import json
+import copy
 from pathlib import Path
 import tempfile
 
@@ -8,15 +9,30 @@ import numpy as np
 from glaucoma.utils.drive_handoff import remote_run_path, sha256_file, _restore
 
 
-def loss_contract(settings):
-    mode=settings.get('loss_mode','baseline')
+def normalize_loss_settings(settings):
+    """Return a validated copy; old configs without loss fields remain baseline."""
+    result=copy.deepcopy(settings)
+    mode=result.get('loss_mode','baseline')
+    if mode not in ('baseline','cup_weighted_ce'):raise ValueError('Use baseline or cup_weighted_ce')
     if mode=='baseline':
+        if result.get('class_weights') is not None:
+            raise ValueError('Baseline loss uses class_weights=None')
+        weights=None
+    else:
+        try:array=np.asarray(result.get('class_weights'),dtype=float)
+        except (TypeError,ValueError):raise ValueError('Three positive finite background/rim/cup weights required') from None
+        if array.shape!=(3,) or not np.isfinite(array).all() or (array<=0).any():
+            raise ValueError('Three positive finite background/rim/cup weights required')
+        weights=array.tolist()
+    result.update(loss_mode=mode,class_weights=weights)
+    return result
+
+
+def loss_contract(settings):
+    normalized=normalize_loss_settings(settings)
+    if normalized['loss_mode']=='baseline':
         return dict(mode='baseline',class_weights=None,implementation='segmentation_loss')
-    if mode!='cup_weighted_ce':raise ValueError('Use baseline or cup_weighted_ce')
-    weights=np.asarray(settings.get('class_weights'),dtype=float)
-    if weights.shape!=(3,) or not np.isfinite(weights).all() or (weights<=0).any() or weights[2]<=max(weights[:2]):
-        raise ValueError('Cup-weighted full fit requires positive background/rim/cup weights with cup weighted most')
-    return dict(mode=mode,class_weights=weights.tolist(),implementation='WeightedSparseCE',
+    return dict(mode='cup_weighted_ce',class_weights=normalized['class_weights'],implementation='WeightedSparseCE',
                 normalization='per-image weighted pixel sum divided by pixel-weight sum; no Dice term')
 
 
@@ -81,7 +97,7 @@ def preflight(run,experiment):
     from .unet_workflow import paths,_verify_records,_write
     p=paths(run,experiment);config,_=_verify_records(p);contract=loss_contract(config['settings'])
     if contract['mode']!='cup_weighted_ce':raise ValueError('This preflight is for the separate weighted experiment')
-    source=verify_assignment_source(run,config)
+    source=verify_assignment_source(run,config) if config.get('assignment_source') else None
     tf.keras.utils.set_random_seed(config['settings']['seed'])
     size=config['settings']['input_size']
     rng=np.random.default_rng(config['settings']['seed'])
@@ -107,7 +123,7 @@ def preflight(run,experiment):
     if not np.isfinite(loss) or not np.isfinite(prediction).all():raise ValueError('Nonfinite synthetic forward/loss')
     report=dict(status='passed',synthetic_only=True,training_started=False,loss=contract,
         config_sha256=sha256_file(p['config']),assignments_sha256=sha256_file(p['splits']),
-        source_assignments_sha256=sha256_file(source['splits']),
+        source_assignments_sha256=sha256_file(source['splits']) if source else None,
         checkpoint_save_reload=True,all_weights_identical=True,
         max_prediction_absolute_difference=float(np.max(np.abs(prediction-restored))),
         synthetic_loss=loss,synthetic_reloaded_loss=restored_loss,optimizer_updates=0)
