@@ -1,0 +1,7 @@
+# Optional Notebook 12 stack. Prefer a matching hosted torch/torchvision pair.
+-r requirements-data.txt
+torch>=2.6,<3
+torchvision>=0.21,<1
+matplotlib>=3.8,<4
+onnx>=1.17,<2
+onnxruntime>=1.20,<2
